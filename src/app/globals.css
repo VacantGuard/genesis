@@ -151,3 +151,38 @@
     animation: none;
   }
 }
+
+@keyframes holiday-snow {
+  from {
+    transform: translateY(-12vh);
+  }
+  to {
+    transform: translateY(112vh);
+  }
+}
+
+@keyframes holiday-sway {
+  0%,
+  100% {
+    transform: rotate(-2.5deg);
+  }
+  50% {
+    transform: rotate(2.5deg);
+  }
+}
+
+.holiday-snowflake {
+  animation: holiday-snow 28s linear infinite;
+}
+
+.holiday-sway {
+  transform-origin: bottom center;
+  animation: holiday-sway 16s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .holiday-snowflake,
+  .holiday-sway {
+    animation: none;
+  }
+}

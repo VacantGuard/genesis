@@ -3,7 +3,7 @@ import { getBusinessBySlug, getHomepageBusiness } from "@/lib/businesses";
 import { OrderError } from "@/lib/db";
 import { readDeliveryAddress, validateDeliveryAddress } from "@/lib/delivery";
 import { deliveryDateError, skippedDeliveryDates } from "@/lib/delivery-dates";
-import { cleanLineNote, priceOrderLines } from "@/lib/orders";
+import { quoteCart, splitIncomingLines } from "@/lib/orders";
 import { GO_LIVE_MESSAGE, visitorSeesMenu } from "@/lib/go-live";
 import { ensureApplePayDomains, openCheckout } from "@/lib/stripe";
 
@@ -27,7 +27,7 @@ type Body = {
     state?: string;
     postalCode?: string;
   };
-  lines?: { menuItemId?: number; quantity?: number; note?: string }[];
+  lines?: { menuItemId?: number; holidaySizeId?: number; quantity?: number; note?: string }[];
 };
 
 function clean(value: unknown, max: number) {
@@ -43,23 +43,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "The order could not be read." }, { status: 400 });
   }
 
-  const lines = Array.isArray(body.lines) ? body.lines : [];
-  const merged = new Map<number, number>();
-  const lineNotes = new Map<number, string>();
-  for (const line of lines) {
-    const menuItemId = Number(line.menuItemId);
-    const quantity = Number(line.quantity);
-    if (!Number.isInteger(menuItemId) || !Number.isInteger(quantity)) continue;
-    merged.set(menuItemId, (merged.get(menuItemId) ?? 0) + quantity);
-    const note = cleanLineNote(line.note);
-    if (note && !lineNotes.has(menuItemId)) lineNotes.set(menuItemId, note);
-  }
-  const orderLines = [...merged.entries()].map(([menuItemId, quantity]) => ({
-    menuItemId,
-    quantity,
-    note: lineNotes.get(menuItemId) ?? "",
-  }));
-  if (orderLines.length === 0) {
+  const { orderLines, holidayLines } = splitIncomingLines(Array.isArray(body.lines) ? body.lines : []);
+  if (orderLines.length === 0 && holidayLines.length === 0) {
     return NextResponse.json({ error: "Add at least one meal." }, { status: 400 });
   }
 
@@ -91,7 +76,7 @@ export async function POST(request: Request) {
 
   let quote;
   try {
-    quote = priceOrderLines(business.id, orderLines);
+    quote = quoteCart(business.id, orderLines, holidayLines);
   } catch (error) {
     if (error instanceof OrderError) return NextResponse.json({ error: error.message }, { status: 400 });
     throw error;
@@ -112,9 +97,13 @@ export async function POST(request: Request) {
     postalCode: delivery.postalCode,
     deliveryDate: clean(body.deliveryDate, 10),
     lines: orderLines.map((line) => `${line.menuItemId}:${line.quantity}`).join(","),
+    holiday: holidayLines.map((line) => `${line.holidaySizeId}:${line.quantity}`).join(","),
   };
   for (const line of orderLines) {
     if (line.note) metadata[`n${line.menuItemId}`] = line.note;
+  }
+  for (const line of holidayLines) {
+    if (line.note) metadata[`h${line.holidaySizeId}`] = line.note;
   }
 
   const host = request.headers.get("x-forwarded-host") || request.headers.get("host") || "";

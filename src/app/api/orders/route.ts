@@ -4,7 +4,7 @@ import { OrderError } from "@/lib/db";
 import { readDeliveryAddress, validateDeliveryAddress } from "@/lib/delivery";
 import { deliveryDateError, formatDeliveryDate, skippedDeliveryDates } from "@/lib/delivery-dates";
 import { recordPaidOrder, recordZelleOrder } from "@/lib/order-alert";
-import { cleanLineNote, priceOrderLines } from "@/lib/orders";
+import { quoteCart, splitIncomingLines } from "@/lib/orders";
 import { chargeCard, paidIntent, stripeSettings } from "@/lib/stripe";
 import { GO_LIVE_MESSAGE, visitorSeesMenu } from "@/lib/go-live";
 import { zelleAccount } from "@/lib/zelle";
@@ -31,7 +31,7 @@ type Body = {
   payment?: string;
   paymentMethodId?: string;
   paymentIntentId?: string;
-  lines?: { menuItemId?: number; quantity?: number; note?: string }[];
+  lines?: { menuItemId?: number; holidaySizeId?: number; quantity?: number; note?: string }[];
 };
 
 function clean(value: unknown, max: number) {
@@ -70,23 +70,8 @@ export async function POST(request: Request) {
   }
   const deliveryDate = clean(body.deliveryDate, 10);
 
-  const lines = Array.isArray(body.lines) ? body.lines : [];
-  const merged = new Map<number, number>();
-  const lineNotes = new Map<number, string>();
-  for (const line of lines) {
-    const menuItemId = Number(line.menuItemId);
-    const quantity = Number(line.quantity);
-    if (!Number.isInteger(menuItemId) || !Number.isInteger(quantity)) continue;
-    merged.set(menuItemId, (merged.get(menuItemId) ?? 0) + quantity);
-    const note = cleanLineNote(line.note);
-    if (note && !lineNotes.has(menuItemId)) lineNotes.set(menuItemId, note);
-  }
-  const orderLines = [...merged.entries()].map(([menuItemId, quantity]) => ({
-    menuItemId,
-    quantity,
-    note: lineNotes.get(menuItemId) ?? "",
-  }));
-  if (orderLines.length === 0) {
+  const { orderLines, holidayLines } = splitIncomingLines(Array.isArray(body.lines) ? body.lines : []);
+  if (orderLines.length === 0 && holidayLines.length === 0) {
     return NextResponse.json({ error: "Add at least one meal." }, { status: 400 });
   }
 
@@ -103,7 +88,7 @@ export async function POST(request: Request) {
   let stripePaymentIntentId = "";
   let quote;
   try {
-    quote = priceOrderLines(business.id, orderLines);
+    quote = quoteCart(business.id, orderLines, holidayLines);
   } catch (error) {
     if (error instanceof OrderError) return NextResponse.json({ error: error.message }, { status: 400 });
     throw error;
@@ -126,6 +111,7 @@ export async function POST(request: Request) {
         deliveryDate,
         delivery,
         lines: orderLines,
+        holidayLines,
       });
       return NextResponse.json({
         orderNumber: saved.orderNumber,
@@ -170,9 +156,13 @@ export async function POST(request: Request) {
       postalCode: delivery.postalCode,
       deliveryDate,
       lines: orderLines.map((line) => `${line.menuItemId}:${line.quantity}`).join(","),
+      holiday: holidayLines.map((line) => `${line.holidaySizeId}:${line.quantity}`).join(","),
     };
     for (const line of orderLines) {
       if (line.note) metadata[`n${line.menuItemId}`] = line.note;
+    }
+    for (const line of holidayLines) {
+      if (line.note) metadata[`h${line.holidaySizeId}`] = line.note;
     }
     if (body.paymentIntentId) {
       const paid = await paidIntent(business.id, clean(body.paymentIntentId, 80));
@@ -222,6 +212,7 @@ export async function POST(request: Request) {
       deliveryDate,
       delivery,
       lines: orderLines,
+      holidayLines,
     });
     return NextResponse.json({
       orderNumber: saved.orderNumber,

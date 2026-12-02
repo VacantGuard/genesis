@@ -1,4 +1,5 @@
 import { checkoutUnitCents } from "./checkout-price.ts";
+import { priceHolidayLines } from "./holiday-menu.ts";
 import {
   deliveryLocateUrl,
   formatDeliveryAddress,
@@ -6,7 +7,7 @@ import {
 } from "./delivery.ts";
 import { deliveryDateError, skippedDeliveryDates } from "./delivery-dates.ts";
 import { upsertCustomerDeliveryFromOrder } from "./directory.ts";
-import { getDb, OrderError, type NewOrderInput } from "./db.ts";
+import { getDb, OrderError, type HolidayOrderLineInput, type NewOrderInput } from "./db.ts";
 import type { DashboardStats, KitchenOrder } from "./types.ts";
 
 export type { NewOrderInput };
@@ -105,6 +106,53 @@ export function priceOrderLines(businessId: number, lines: NewOrderInput["lines"
   };
 }
 
+/** Weekly meals keep the $15 / $12 rule. Holiday lines keep the price stored on each size. */
+export function quoteCart(businessId: number, lines: NewOrderInput["lines"], holidayLines: HolidayOrderLineInput[]) {
+  const weekly = lines.length ? priceOrderLines(businessId, lines) : { priced: [], totalCents: 0 };
+  const holiday = holidayLines.length ? priceHolidayLines(businessId, holidayLines) : { priced: [], totalCents: 0 };
+  if (weekly.priced.length + holiday.priced.length === 0) throw new OrderError("Add at least one meal.");
+  return {
+    priced: [...weekly.priced, ...holiday.priced],
+    totalCents: weekly.totalCents + holiday.totalCents,
+  };
+}
+
+export function splitIncomingLines(
+  lines: { menuItemId?: number; holidaySizeId?: number; quantity?: number; note?: string }[],
+) {
+  const weeklyQty = new Map<number, number>();
+  const weeklyNotes = new Map<number, string>();
+  const holidayQty = new Map<number, number>();
+  const holidayNotes = new Map<number, string>();
+  for (const line of lines) {
+    const quantity = Number(line.quantity);
+    if (!Number.isInteger(quantity)) continue;
+    const note = cleanLineNote(line.note);
+    const holidaySizeId = Number(line.holidaySizeId);
+    if (Number.isInteger(holidaySizeId) && holidaySizeId > 0) {
+      holidayQty.set(holidaySizeId, (holidayQty.get(holidaySizeId) ?? 0) + quantity);
+      if (note && !holidayNotes.has(holidaySizeId)) holidayNotes.set(holidaySizeId, note);
+      continue;
+    }
+    const menuItemId = Number(line.menuItemId);
+    if (!Number.isInteger(menuItemId) || menuItemId < 1) continue;
+    weeklyQty.set(menuItemId, (weeklyQty.get(menuItemId) ?? 0) + quantity);
+    if (note && !weeklyNotes.has(menuItemId)) weeklyNotes.set(menuItemId, note);
+  }
+  return {
+    orderLines: [...weeklyQty.entries()].map(([menuItemId, quantity]) => ({
+      menuItemId,
+      quantity,
+      note: weeklyNotes.get(menuItemId) ?? "",
+    })),
+    holidayLines: [...holidayQty.entries()].map(([holidaySizeId, quantity]) => ({
+      holidaySizeId,
+      quantity,
+      note: holidayNotes.get(holidaySizeId) ?? "",
+    })),
+  };
+}
+
 function savedOrder(db: ReturnType<typeof getDb>, orderId: number) {
   ensureOrderDeliveryColumns(db);
   const row = db
@@ -178,7 +226,7 @@ export function placeOrder(businessId: number, input: NewOrderInput) {
         .get(businessId, paymentIntentId) as { id: number } | undefined;
       if (existing) return savedOrder(db, existing.id);
     }
-    const { priced, totalCents } = priceOrderLines(businessId, input.lines);
+    const { priced, totalCents } = quoteCart(businessId, input.lines, input.holidayLines ?? []);
     ensureOrderDeliveryColumns(db);
     const dateError = deliveryDateError(input.deliveryDate ?? "", new Date(), skippedDeliveryDates(businessId));
     if (dateError) throw new OrderError(dateError);

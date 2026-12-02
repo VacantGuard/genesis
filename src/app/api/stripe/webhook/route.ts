@@ -3,22 +3,22 @@ import { OrderError } from "@/lib/db";
 import { readDeliveryAddress } from "@/lib/delivery";
 import { deliveryDateError, skippedDeliveryDates } from "@/lib/delivery-dates";
 import { recordPaidOrder } from "@/lib/order-alert";
-import { cleanLineNote, priceOrderLines } from "@/lib/orders";
+import { cleanLineNote, quoteCart } from "@/lib/orders";
 import { businessIdForWebhook, paidIntent } from "@/lib/stripe";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function linesFrom(value: string) {
+function pairsFrom(value: string) {
   const merged = new Map<number, number>();
   for (const part of value.split(",")) {
     const [rawId, rawQuantity] = part.split(":");
-    const menuItemId = Number(rawId);
+    const id = Number(rawId);
     const quantity = Number(rawQuantity);
-    if (!Number.isInteger(menuItemId) || !Number.isInteger(quantity)) continue;
-    merged.set(menuItemId, (merged.get(menuItemId) ?? 0) + quantity);
+    if (!Number.isInteger(id) || id < 1 || !Number.isInteger(quantity)) continue;
+    merged.set(id, (merged.get(id) ?? 0) + quantity);
   }
-  return [...merged.entries()].map(([menuItemId, quantity]) => ({ menuItemId, quantity }));
+  return merged;
 }
 
 export async function POST(request: Request) {
@@ -41,13 +41,19 @@ export async function POST(request: Request) {
   const paid = await paidIntent(businessId, paymentIntentId);
   if (!paid.ok || paid.metadata.businessId !== String(businessId)) return NextResponse.json({ received: true });
 
-  const lines = linesFrom(paid.metadata.lines || "").map((line) => ({
-    ...line,
-    note: cleanLineNote(paid.metadata[`n${line.menuItemId}`]),
+  const lines = [...pairsFrom(paid.metadata.lines || "").entries()].map(([menuItemId, quantity]) => ({
+    menuItemId,
+    quantity,
+    note: cleanLineNote(paid.metadata[`n${menuItemId}`]),
   }));
-  if (lines.length === 0) return NextResponse.json({ received: true });
+  const holidayLines = [...pairsFrom(paid.metadata.holiday || "").entries()].map(([holidaySizeId, quantity]) => ({
+    holidaySizeId,
+    quantity,
+    note: cleanLineNote(paid.metadata[`h${holidaySizeId}`]),
+  }));
+  if (lines.length === 0 && holidayLines.length === 0) return NextResponse.json({ received: true });
   try {
-    const quote = priceOrderLines(businessId, lines);
+    const quote = quoteCart(businessId, lines, holidayLines);
     if (quote.totalCents !== paid.amountCents) return NextResponse.json({ received: true });
     const deliveryDate = paid.metadata.deliveryDate || "";
     if (deliveryDateError(deliveryDate, new Date(), skippedDeliveryDates(businessId))) {
@@ -72,6 +78,7 @@ export async function POST(request: Request) {
       deliveryDate,
       delivery,
       lines,
+      holidayLines,
     });
   } catch (error) {
     if (error instanceof OrderError) return NextResponse.json({ received: true });

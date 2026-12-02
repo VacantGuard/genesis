@@ -12,6 +12,8 @@ export type OrderLineInput = {
   note?: string;
 };
 
+export type HolidayOrderLineInput = { holidaySizeId: number; quantity: number; note?: string };
+
 export type NewOrderInput = {
   customerName: string;
   phone: string;
@@ -20,6 +22,7 @@ export type NewOrderInput = {
   notes: string;
   cardLast4: string;
   lines: OrderLineInput[];
+  holidayLines?: HolidayOrderLineInput[];
   orderStatus?: "paid" | "zelle";
   smsOptIn?: boolean;
   stripePaymentIntentId?: string;

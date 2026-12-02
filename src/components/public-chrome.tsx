@@ -55,6 +55,9 @@ export function PublicHeader({
           <a href={section("menu")} className="hidden hover:text-[#fc968a] sm:inline">
             Menu
           </a>
+          <Link href="/holiday" className="hover:text-[#fc968a]">
+            Holiday
+          </Link>
           <a href={section("about")} className="hidden hover:text-[#fc968a] sm:inline">
             About
           </a>
