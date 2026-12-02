@@ -21,6 +21,28 @@ export type HolidaySeedItem = {
   sizes: HolidaySeedSize[];
 };
 
+const knownSections = new Set<string>(HOLIDAY_SECTIONS);
+
+export function holidayPublicSections(itemSections: string[]) {
+  const present = new Set(itemSections);
+  const known = HOLIDAY_SECTIONS.filter((section) => section === "Notes" || present.has(section));
+  const extra: string[] = [];
+  for (const section of itemSections) {
+    if (!knownSections.has(section) && !extra.includes(section)) extra.push(section);
+  }
+  return [...known, ...extra];
+}
+
+export function holidayEditorSections(itemSections: string[]) {
+  const present = new Set(itemSections);
+  const known = HOLIDAY_SECTIONS.filter((section) => present.has(section));
+  const extra: string[] = [];
+  for (const section of itemSections) {
+    if (!knownSections.has(section) && !extra.includes(section)) extra.push(section);
+  }
+  return [...known, ...extra];
+}
+
 export const HOLIDAY_NOTES = [
   "Free cheddar chives biscuits on orders $50 and up.",
   "Gluten free is available for an additional $30 for the full order.",

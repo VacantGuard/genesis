@@ -59,27 +59,32 @@ export function ensureHolidayMenu() {
 
 function seedHolidayMenu(businessId: number) {
   const db = getDb();
+  db.exec("CREATE TABLE IF NOT EXISTS holiday_seeded (business_id INTEGER PRIMARY KEY)");
+  const marked = db.prepare("SELECT business_id FROM holiday_seeded WHERE business_id = ?").get(businessId);
+  if (marked) return;
   const existing = db
     .prepare("SELECT COUNT(*) AS count FROM holiday_items WHERE business_id = ?")
     .get(businessId) as { count: number };
-  if (existing.count > 0) return;
-  const insertItem = db.prepare(
-    `INSERT INTO holiday_items (business_id, section, name, description, sort_order, available)
-     VALUES (?, ?, ?, ?, ?, 1)`,
-  );
-  const insertSize = db.prepare(
-    `INSERT INTO holiday_sizes (item_id, label, price_cents, sort_order) VALUES (?, ?, ?, ?)`,
-  );
-  const seed = db.transaction(() => {
-    HOLIDAY_CATALOG.forEach((item, index) => {
-      const inserted = insertItem.run(businessId, item.section, item.name, item.description, index);
-      const itemId = Number(inserted.lastInsertRowid);
-      item.sizes.forEach((size, sizeIndex) => {
-        insertSize.run(itemId, size.label, size.priceCents, sizeIndex);
+  if (existing.count === 0) {
+    const insertItem = db.prepare(
+      `INSERT INTO holiday_items (business_id, section, name, description, sort_order, available)
+       VALUES (?, ?, ?, ?, ?, 1)`,
+    );
+    const insertSize = db.prepare(
+      `INSERT INTO holiday_sizes (item_id, label, price_cents, sort_order) VALUES (?, ?, ?, ?)`,
+    );
+    const seed = db.transaction(() => {
+      HOLIDAY_CATALOG.forEach((item, index) => {
+        const inserted = insertItem.run(businessId, item.section, item.name, item.description, index);
+        const itemId = Number(inserted.lastInsertRowid);
+        item.sizes.forEach((size, sizeIndex) => {
+          insertSize.run(itemId, size.label, size.priceCents, sizeIndex);
+        });
       });
     });
-  });
-  seed();
+    seed();
+  }
+  db.prepare("INSERT INTO holiday_seeded (business_id) VALUES (?)").run(businessId);
 }
 
 export function holidayPhotoUrl(itemId: number, updatedAt: string | null) {
@@ -175,33 +180,91 @@ function ownedItem(businessId: number, itemId: number) {
     .get(itemId, businessId);
 }
 
+export function createHolidayItem(
+  businessId: number,
+  input: {
+    section: string;
+    name: string;
+    description: string;
+    available: boolean;
+    sizeLabel: string;
+    priceCents: number;
+  },
+) {
+  ensureHolidayMenu();
+  const db = getDb();
+  const sort = db
+    .prepare("SELECT COALESCE(MAX(sort_order), -1) AS sortOrder FROM holiday_items WHERE business_id = ?")
+    .get(businessId) as { sortOrder: number };
+  const inserted = db
+    .prepare(
+      `INSERT INTO holiday_items (business_id, section, name, description, sort_order, available)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .run(businessId, input.section, input.name, input.description, sort.sortOrder + 1, input.available ? 1 : 0);
+  const itemId = Number(inserted.lastInsertRowid);
+  db.prepare("INSERT INTO holiday_sizes (item_id, label, price_cents, sort_order) VALUES (?, ?, ?, 0)").run(
+    itemId,
+    input.sizeLabel,
+    input.priceCents,
+  );
+  return itemId;
+}
+
+export function deleteHolidayItem(businessId: number, itemId: number) {
+  ensureHolidayMenu();
+  if (!ownedItem(businessId, itemId)) return false;
+  const db = getDb();
+  const remove = db.transaction(() => {
+    db.prepare("DELETE FROM holiday_sizes WHERE item_id = ?").run(itemId);
+    db.prepare("DELETE FROM holiday_photos WHERE item_id = ?").run(itemId);
+    db.prepare("DELETE FROM holiday_items WHERE id = ? AND business_id = ?").run(itemId, businessId);
+  });
+  remove();
+  return true;
+}
+
 export function updateHolidayItem(
   businessId: number,
   input: {
     itemId: number;
+    section: string;
     name: string;
     description: string;
     available: boolean;
-    sizes: { id: number; priceCents: number }[];
+    sizes: { id: number; label: string; priceCents: number }[];
+    removeSizeIds: number[];
+    newSize: { label: string; priceCents: number } | null;
   },
 ) {
   ensureHolidayMenu();
   if (!ownedItem(businessId, input.itemId)) return false;
   const db = getDb();
+  const owned = db.prepare("SELECT id FROM holiday_sizes WHERE item_id = ?").all(input.itemId) as { id: number }[];
+  const ownedIds = new Set(owned.map((row) => row.id));
+  if (input.sizes.some((size) => !ownedIds.has(size.id))) return false;
+  const removing = new Set(input.removeSizeIds.filter((id) => ownedIds.has(id)));
+  const kept = input.sizes.filter((size) => !removing.has(size.id));
+  if (kept.length === 0 && !input.newSize) {
+    throw new OrderError("Leave at least one size, or delete the meal.");
+  }
   const save = db.transaction(() => {
-    db.prepare("UPDATE holiday_items SET name = ?, description = ?, available = ? WHERE id = ? AND business_id = ?").run(
-      input.name,
-      input.description,
-      input.available ? 1 : 0,
-      input.itemId,
-      businessId,
-    );
-    const updateSize = db.prepare(
-      `UPDATE holiday_sizes SET price_cents = ?
-       WHERE id = ? AND item_id = ?`,
-    );
-    for (const size of input.sizes) {
-      updateSize.run(size.priceCents, size.id, input.itemId);
+    db.prepare(
+      "UPDATE holiday_items SET section = ?, name = ?, description = ?, available = ? WHERE id = ? AND business_id = ?",
+    ).run(input.section, input.name, input.description, input.available ? 1 : 0, input.itemId, businessId);
+    const updateSize = db.prepare("UPDATE holiday_sizes SET label = ?, price_cents = ? WHERE id = ? AND item_id = ?");
+    for (const size of kept) updateSize.run(size.label, size.priceCents, size.id, input.itemId);
+    for (const id of removing) db.prepare("DELETE FROM holiday_sizes WHERE id = ? AND item_id = ?").run(id, input.itemId);
+    if (input.newSize) {
+      const sort = db
+        .prepare("SELECT COALESCE(MAX(sort_order), -1) AS sortOrder FROM holiday_sizes WHERE item_id = ?")
+        .get(input.itemId) as { sortOrder: number };
+      db.prepare("INSERT INTO holiday_sizes (item_id, label, price_cents, sort_order) VALUES (?, ?, ?, ?)").run(
+        input.itemId,
+        input.newSize.label,
+        input.newSize.priceCents,
+        sort.sortOrder + 1,
+      );
     }
   });
   save();
