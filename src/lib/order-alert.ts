@@ -1,6 +1,6 @@
 import { postAgentWebhook } from "./agent.ts";
 import { getBusiness } from "./businesses.ts";
-import { formatDeliveryDate } from "./delivery-dates.ts";
+import { displayDeliveryDate } from "./delivery-dates.ts";
 import { formatMoney } from "./format.ts";
 import { sendOrderReceipt } from "./order-receipt.ts";
 import { placeOrder } from "./orders.ts";
@@ -28,7 +28,7 @@ export function orderSlackSummary(input: {
       return note ? `${label} (${note})` : label;
     })
     .join(", ");
-  const when = input.deliveryDate ? formatDeliveryDate(input.deliveryDate) : "";
+  const when = input.deliveryDate ? displayDeliveryDate(input.deliveryDate) : "";
   const drop = input.deliveryAddress ? ` to ${input.deliveryAddress}` : "";
   const payment = input.paymentNote ? ` ${input.paymentNote}` : "";
   const schedule = when ? ` ${when}` : "";

@@ -5,7 +5,12 @@ import {
   formatDeliveryAddress,
   type DeliveryAddress,
 } from "./delivery.ts";
-import { deliveryDateError, skippedDeliveryDates } from "./delivery-dates.ts";
+import {
+  deliveryDateError,
+  holidayDeliveryDateError,
+  normalizeHolidayDeliveryDate,
+  skippedDeliveryDates,
+} from "./delivery-dates.ts";
 import { upsertCustomerDeliveryFromOrder } from "./directory.ts";
 import { getDb, OrderError, type HolidayOrderLineInput, type NewOrderInput } from "./db.ts";
 import type { DashboardStats, KitchenOrder } from "./types.ts";
@@ -228,9 +233,14 @@ export function placeOrder(businessId: number, input: NewOrderInput) {
     }
     const { priced, totalCents } = quoteCart(businessId, input.lines, input.holidayLines ?? []);
     ensureOrderDeliveryColumns(db);
-    const dateError = deliveryDateError(input.deliveryDate ?? "", new Date(), skippedDeliveryDates(businessId));
+    const holidayOnly = (input.holidayLines?.length ?? 0) > 0 && input.lines.length === 0;
+    const deliveryDate = holidayOnly
+      ? normalizeHolidayDeliveryDate(input.deliveryDate ?? "")
+      : (input.deliveryDate ?? "");
+    const dateError = holidayOnly
+      ? holidayDeliveryDateError(deliveryDate)
+      : deliveryDateError(deliveryDate, new Date(), skippedDeliveryDates(businessId));
     if (dateError) throw new OrderError(dateError);
-    const deliveryDate = input.deliveryDate ?? "";
     const delivery = input.delivery ?? {
       line1: "",
       line2: "",

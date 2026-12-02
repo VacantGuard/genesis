@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { CustomerProfileForm } from "@/components/customer-profile-form";
-import { formatDeliveryDate } from "@/lib/delivery-dates";
+import { displayDeliveryDate } from "@/lib/delivery-dates";
 import { formatMoney, formatWhen } from "@/lib/format";
 import type { CheckoutDetails, CustomerOrder } from "@/lib/customer-auth";
 
@@ -83,7 +83,7 @@ export function CustomerDashboard({
                 </div>
                 <p className="mt-2 text-[#5d7568]">{formatWhen(order.createdAt)}</p>
                 {order.deliveryDate ? (
-                  <p className="mt-1">Delivery {formatDeliveryDate(order.deliveryDate)}</p>
+                  <p className="mt-1">Delivery {displayDeliveryDate(order.deliveryDate)}</p>
                 ) : null}
                 {order.items ? <p className="mt-2 leading-6">{order.items}</p> : null}
               </li>

@@ -68,6 +68,20 @@ export function formatDeliveryDate(isoDate: string) {
   }).format(new Date(Date.UTC(year, month - 1, day, 12)));
 }
 
+/** Weekly dates stay YYYY-MM-DD. A holiday write-in is shown as the customer typed it. */
+export function displayDeliveryDate(value: string) {
+  return formatDeliveryDate(value) || value.trim();
+}
+
+export function normalizeHolidayDeliveryDate(date: string) {
+  return date.trim().replace(/\s+/g, " ").slice(0, 40);
+}
+
+export function holidayDeliveryDateError(date: string) {
+  if (!normalizeHolidayDeliveryDate(date)) return "Type a delivery date.";
+  return null;
+}
+
 export function openDeliveryChoice(date: string, now = new Date(), skipped: ReadonlySet<string> = new Set()) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
   return deliveryChoices(now, skipped).find((choice) => choice.date === date) ?? null;

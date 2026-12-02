@@ -1,4 +1,4 @@
-import { formatDeliveryDate } from "./delivery-dates.ts";
+import { displayDeliveryDate } from "./delivery-dates.ts";
 import { formatMoney } from "./format.ts";
 import { mailReplyAddress, sendMail } from "./mail.ts";
 
@@ -46,7 +46,7 @@ export function orderReceiptMessage(input: OrderReceiptInput) {
     })
     .join("\n");
   const replyTo = mailReplyAddress();
-  const when = formatDeliveryDate(input.deliveryDate ?? "");
+  const when = displayDeliveryDate(input.deliveryDate ?? "");
   const address = oneLine(input.deliveryAddress);
   const company = oneLine(input.companyName);
   const notes = oneLine(input.notes);

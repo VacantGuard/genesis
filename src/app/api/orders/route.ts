@@ -2,7 +2,13 @@ import { NextResponse } from "next/server";
 import { getBusinessBySlug, getHomepageBusiness } from "@/lib/businesses";
 import { OrderError } from "@/lib/db";
 import { readDeliveryAddress, validateDeliveryAddress } from "@/lib/delivery";
-import { deliveryDateError, formatDeliveryDate, skippedDeliveryDates } from "@/lib/delivery-dates";
+import {
+  deliveryDateError,
+  displayDeliveryDate,
+  holidayDeliveryDateError,
+  normalizeHolidayDeliveryDate,
+  skippedDeliveryDates,
+} from "@/lib/delivery-dates";
 import { recordPaidOrder, recordZelleOrder } from "@/lib/order-alert";
 import { quoteCart, splitIncomingLines } from "@/lib/orders";
 import { chargeCard, paidIntent, stripeSettings } from "@/lib/stripe";
@@ -68,19 +74,23 @@ export async function POST(request: Request) {
   if (deliveryError) {
     return NextResponse.json({ error: deliveryError }, { status: 400 });
   }
-  const deliveryDate = clean(body.deliveryDate, 10);
-
   const { orderLines, holidayLines } = splitIncomingLines(Array.isArray(body.lines) ? body.lines : []);
   if (orderLines.length === 0 && holidayLines.length === 0) {
     return NextResponse.json({ error: "Add at least one meal." }, { status: 400 });
   }
+  const holidayOnly = holidayLines.length > 0 && orderLines.length === 0;
+  const deliveryDate = holidayOnly
+    ? normalizeHolidayDeliveryDate(String(body.deliveryDate ?? ""))
+    : clean(body.deliveryDate, 10);
 
   const slug = clean(body.businessSlug, 80);
   const business = slug ? getBusinessBySlug(slug) : getHomepageBusiness();
   if (!business) {
     return NextResponse.json({ error: "That menu is not available." }, { status: 400 });
   }
-  const dateError = deliveryDateError(deliveryDate, new Date(), skippedDeliveryDates(business.id));
+  const dateError = holidayOnly
+    ? holidayDeliveryDateError(deliveryDate)
+    : deliveryDateError(deliveryDate, new Date(), skippedDeliveryDates(business.id));
   if (dateError) return NextResponse.json({ error: dateError }, { status: 400 });
 
   let cardLast4 = "";
@@ -118,7 +128,7 @@ export async function POST(request: Request) {
         totalCents: saved.totalCents,
         customerName: saved.customerName,
         deliveryDate: saved.deliveryDate,
-        deliveryDateLabel: formatDeliveryDate(saved.deliveryDate),
+        deliveryDateLabel: displayDeliveryDate(saved.deliveryDate),
         deliveryAddress: saved.deliveryAddress,
         deliveryLocateUrl: saved.deliveryLocateUrl,
         items: saved.items,
@@ -219,7 +229,7 @@ export async function POST(request: Request) {
       totalCents: saved.totalCents,
       customerName: saved.customerName,
       deliveryDate: saved.deliveryDate,
-      deliveryDateLabel: formatDeliveryDate(saved.deliveryDate),
+      deliveryDateLabel: displayDeliveryDate(saved.deliveryDate),
       deliveryAddress: saved.deliveryAddress,
       deliveryLocateUrl: saved.deliveryLocateUrl,
       items: saved.items,

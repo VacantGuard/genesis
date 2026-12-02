@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CheckoutDetails } from "@/lib/customer-auth";
-import type { DeliveryChoice } from "@/lib/delivery-dates";
 import { formatMoney } from "@/lib/format";
 import type { HolidayItem } from "@/lib/holiday-menu";
 
@@ -64,7 +63,6 @@ export function HolidaySite({
   checkout,
   stripePublishableKey,
   canPayWithZelle,
-  deliveryChoices,
 }: {
   businessSlug: string;
   items: HolidayItem[];
@@ -73,7 +71,6 @@ export function HolidaySite({
   checkout: CheckoutDetails | null;
   stripePublishableKey: string | null;
   canPayWithZelle: boolean;
-  deliveryChoices: DeliveryChoice[];
 }) {
   const [section, setSection] = useState(sections[0] ?? "Beef");
   const [cart, setCart] = useState<Record<number, number>>({});
@@ -88,7 +85,7 @@ export function HolidaySite({
   const [deliveryCity, setDeliveryCity] = useState(checkout?.city ?? "");
   const [deliveryState, setDeliveryState] = useState(checkout?.state ?? "");
   const [deliveryPostalCode, setDeliveryPostalCode] = useState(checkout?.postalCode ?? "");
-  const [deliveryDate, setDeliveryDate] = useState(deliveryChoices[0]?.date ?? "");
+  const [deliveryDate, setDeliveryDate] = useState("");
   const [smsOptIn, setSmsOptIn] = useState(false);
   const [orderNotes, setOrderNotes] = useState("");
   const [error, setError] = useState("");
@@ -249,8 +246,8 @@ export function HolidaySite({
       setError("Add a holiday item first.");
       return;
     }
-    if (!deliveryChoices.some((choice) => choice.date === deliveryDate)) {
-      setError("Pick a delivery date.");
+    if (!deliveryDate.trim()) {
+      setError("Type a delivery date.");
       return;
     }
     if (method === "zelle") {
@@ -473,15 +470,18 @@ export function HolidaySite({
             <input className={field} placeholder="State" value={deliveryState} onChange={(event) => setDeliveryState(event.target.value)} required />
             <input className={field} placeholder="ZIP" value={deliveryPostalCode} onChange={(event) => setDeliveryPostalCode(event.target.value)} required />
           </div>
-          <fieldset className="flex flex-col gap-2">
-            <legend className="text-sm font-medium">Delivery date</legend>
-            {deliveryChoices.map((choice) => (
-              <label key={choice.date} className="flex items-center gap-2 text-sm">
-                <input type="radio" name="holiday-date" checked={deliveryDate === choice.date} onChange={() => setDeliveryDate(choice.date)} />
-                {choice.label}
-              </label>
-            ))}
-          </fieldset>
+          <label className="flex flex-col gap-1 text-sm">
+            Delivery date
+            <input
+              className={field}
+              name="holiday-date"
+              placeholder="Type the delivery date"
+              value={deliveryDate}
+              onChange={(event) => setDeliveryDate(event.target.value)}
+              maxLength={40}
+              required
+            />
+          </label>
           <textarea className={field} rows={2} placeholder="Order note" value={orderNotes} onChange={(event) => setOrderNotes(event.target.value)} />
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={smsOptIn} onChange={(event) => setSmsOptIn(event.target.checked)} />

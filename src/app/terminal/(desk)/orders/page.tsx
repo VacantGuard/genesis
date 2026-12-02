@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import { currentBusiness } from "@/lib/current-business";
 import {
   deliveryChoices,
+  displayDeliveryDate,
   formatDeliveryDate,
   isDeliveryWeekday,
   skippedDeliveryDates,
@@ -153,7 +154,7 @@ export default async function OrdersPage({
                 {order.companyName ? ` · ${order.companyName}` : ""} · {order.phone} · {order.email}
               </p>
               {order.deliveryDate ? (
-                <p className="text-sm">Delivery {formatDeliveryDate(order.deliveryDate)}</p>
+                <p className="text-sm">Delivery {displayDeliveryDate(order.deliveryDate)}</p>
               ) : null}
               {order.deliveryAddress ? (
                 <p className="text-sm">

@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
 import { OrderError } from "@/lib/db";
 import { readDeliveryAddress } from "@/lib/delivery";
-import { deliveryDateError, skippedDeliveryDates } from "@/lib/delivery-dates";
+import {
+  deliveryDateError,
+  holidayDeliveryDateError,
+  normalizeHolidayDeliveryDate,
+  skippedDeliveryDates,
+} from "@/lib/delivery-dates";
 import { recordPaidOrder } from "@/lib/order-alert";
 import { cleanLineNote, quoteCart } from "@/lib/orders";
 import { businessIdForWebhook, paidIntent } from "@/lib/stripe";
@@ -55,8 +60,14 @@ export async function POST(request: Request) {
   try {
     const quote = quoteCart(businessId, lines, holidayLines);
     if (quote.totalCents !== paid.amountCents) return NextResponse.json({ received: true });
-    const deliveryDate = paid.metadata.deliveryDate || "";
-    if (deliveryDateError(deliveryDate, new Date(), skippedDeliveryDates(businessId))) {
+    const holidayOnly = holidayLines.length > 0 && lines.length === 0;
+    const deliveryDate = holidayOnly
+      ? normalizeHolidayDeliveryDate(paid.metadata.deliveryDate || "")
+      : paid.metadata.deliveryDate || "";
+    const dateError = holidayOnly
+      ? holidayDeliveryDateError(deliveryDate)
+      : deliveryDateError(deliveryDate, new Date(), skippedDeliveryDates(businessId));
+    if (dateError) {
       return NextResponse.json({ received: true });
     }
     const delivery = readDeliveryAddress({

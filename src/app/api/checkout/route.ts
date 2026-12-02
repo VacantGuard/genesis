@@ -2,7 +2,12 @@ import { NextResponse } from "next/server";
 import { getBusinessBySlug, getHomepageBusiness } from "@/lib/businesses";
 import { OrderError } from "@/lib/db";
 import { readDeliveryAddress, validateDeliveryAddress } from "@/lib/delivery";
-import { deliveryDateError, skippedDeliveryDates } from "@/lib/delivery-dates";
+import {
+  deliveryDateError,
+  holidayDeliveryDateError,
+  normalizeHolidayDeliveryDate,
+  skippedDeliveryDates,
+} from "@/lib/delivery-dates";
 import { quoteCart, splitIncomingLines } from "@/lib/orders";
 import { GO_LIVE_MESSAGE, visitorSeesMenu } from "@/lib/go-live";
 import { ensureApplePayDomains, openCheckout } from "@/lib/stripe";
@@ -54,6 +59,10 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "That menu is not available." }, { status: 400 });
   }
 
+  const holidayOnly = holidayLines.length > 0 && orderLines.length === 0;
+  const deliveryDate = holidayOnly
+    ? normalizeHolidayDeliveryDate(String(body.deliveryDate ?? ""))
+    : clean(body.deliveryDate, 10);
   const customerName = clean(body.customerName, 80);
   const phone = clean(body.phone, 40);
   const email = clean(body.email, 120);
@@ -70,7 +79,9 @@ export async function POST(request: Request) {
     }
     const deliveryError = validateDeliveryAddress(delivery);
     if (deliveryError) return NextResponse.json({ error: deliveryError }, { status: 400 });
-    const dateError = deliveryDateError(clean(body.deliveryDate, 10), new Date(), skippedDeliveryDates(business.id));
+    const dateError = holidayOnly
+      ? holidayDeliveryDateError(deliveryDate)
+      : deliveryDateError(deliveryDate, new Date(), skippedDeliveryDates(business.id));
     if (dateError) return NextResponse.json({ error: dateError }, { status: 400 });
   }
 
@@ -95,7 +106,7 @@ export async function POST(request: Request) {
     city: delivery.city,
     state: delivery.state,
     postalCode: delivery.postalCode,
-    deliveryDate: clean(body.deliveryDate, 10),
+    deliveryDate,
     lines: orderLines.map((line) => `${line.menuItemId}:${line.quantity}`).join(","),
     holiday: holidayLines.map((line) => `${line.holidaySizeId}:${line.quantity}`).join(","),
   };

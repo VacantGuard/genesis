@@ -2,7 +2,6 @@ import { HolidaySite } from "@/components/holiday-site";
 import { LaunchAnticipation } from "@/components/launch-anticipation";
 import { getHomepageBusiness } from "@/lib/businesses";
 import { checkoutDetails, currentCustomer } from "@/lib/customer-auth";
-import { deliveryChoices, skippedDeliveryDates } from "@/lib/delivery-dates";
 import { visitorSeesMenu } from "@/lib/go-live";
 import { HOLIDAY_NOTES, HOLIDAY_SECTIONS } from "@/lib/holiday-catalog";
 import { listPublicHolidayItems } from "@/lib/holiday-menu";
@@ -32,7 +31,6 @@ export default async function HolidayPage() {
       checkout={checkoutDetails(account, business.id)}
       stripePublishableKey={stripePublishableKey(business.id)}
       canPayWithZelle={Boolean(zelleAccount(business.id))}
-      deliveryChoices={deliveryChoices(new Date(), skippedDeliveryDates(business.id))}
     />
   );
 }
