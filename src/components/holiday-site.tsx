@@ -91,7 +91,11 @@ export function HolidaySite({
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [paymentReady, setPaymentReady] = useState(false);
-  const [confirmation, setConfirmation] = useState<{ orderNumber: string; totalCents: number } | null>(null);
+  const [confirmation, setConfirmation] = useState<{
+    orderNumber: string;
+    totalCents: number;
+    deliveryDate: string;
+  } | null>(null);
   const stripeRef = useRef<StripeInstance | null>(null);
   const elementsRef = useRef<StripeElements | null>(null);
   const paymentRef = useRef<{ destroy: () => void } | null>(null);
@@ -235,7 +239,12 @@ export function HolidaySite({
       headers: { "content-type": "application/json" },
       body: JSON.stringify(orderPayload(extra)),
     });
-    const data = (await response.json()) as { error?: string; orderNumber?: string; totalCents?: number };
+    const data = (await response.json()) as {
+      error?: string;
+      orderNumber?: string;
+      totalCents?: number;
+      deliveryDateLabel?: string;
+    };
     return { response, data };
   }
 
@@ -258,7 +267,11 @@ export function HolidaySite({
           setError(done.data.error || "The Zelle order was not recorded.");
           return;
         }
-        setConfirmation({ orderNumber: done.data.orderNumber, totalCents: done.data.totalCents ?? 0 });
+        setConfirmation({
+          orderNumber: done.data.orderNumber,
+          totalCents: done.data.totalCents ?? 0,
+          deliveryDate: done.data.deliveryDateLabel || deliveryDate.trim(),
+        });
         setCart({});
       } catch {
         setError("The Zelle order was not recorded. Try again.");
@@ -323,7 +336,11 @@ export function HolidaySite({
         setError(done.data.error || "The payment went through, but the order was not recorded. Contact the kitchen.");
         return;
       }
-      setConfirmation({ orderNumber: done.data.orderNumber, totalCents: done.data.totalCents ?? 0 });
+      setConfirmation({
+        orderNumber: done.data.orderNumber,
+        totalCents: done.data.totalCents ?? 0,
+        deliveryDate: done.data.deliveryDateLabel || deliveryDate.trim(),
+      });
       setCart({});
     } catch {
       setError("The payment was not completed. Try again.");
@@ -441,7 +458,8 @@ export function HolidaySite({
           <h2 className="font-serif text-3xl">Order</h2>
           {confirmation ? (
             <p className="rounded-lg bg-[#e7f3ea] px-3 py-2 text-sm">
-              Order {confirmation.orderNumber} is in. Total {formatMoney(confirmation.totalCents)}.
+              Order {confirmation.orderNumber} is in for {confirmation.deliveryDate}. Total{" "}
+              {formatMoney(confirmation.totalCents)}.
             </p>
           ) : null}
           {lines.length === 0 ? <p className="text-sm">Add a size from the tabs above. Each size is its own line.</p> : null}

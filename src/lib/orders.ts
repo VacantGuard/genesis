@@ -1,5 +1,5 @@
 import { checkoutUnitCents } from "./checkout-price.ts";
-import { priceHolidayLines } from "./holiday-menu.ts";
+import { ensureHolidayMenu, priceHolidayLines } from "./holiday-menu.ts";
 import {
   deliveryLocateUrl,
   formatDeliveryAddress,
@@ -215,6 +215,7 @@ function nextOrderNumber(db: ReturnType<typeof getDb>) {
 
 export function placeOrder(businessId: number, input: NewOrderInput) {
   const db = getDb();
+  if ((input.holidayLines?.length ?? 0) > 0) ensureHolidayMenu();
   const run = db.transaction(() => {
     const orderColumns = db.prepare("PRAGMA table_info(orders)").all() as { name: string }[];
     if (!orderColumns.some((column) => column.name === "sms_opt_in")) {

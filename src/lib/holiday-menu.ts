@@ -25,8 +25,13 @@ type ItemRow = {
   photoUpdatedAt: string | null;
 };
 
+let holidayMenuReady = false;
+
 export function ensureHolidayMenu() {
+  if (holidayMenuReady) return;
   const db = getDb();
+  // exec of CREATE inside placeOrder's transaction fails on the Turso replica.
+  if (db.inTransaction) return;
   db.exec(
     `CREATE TABLE IF NOT EXISTS holiday_items (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -55,6 +60,7 @@ export function ensureHolidayMenu() {
       updated_at TEXT NOT NULL
     )`,
   );
+  holidayMenuReady = true;
 }
 
 function seedHolidayMenu(businessId: number) {
