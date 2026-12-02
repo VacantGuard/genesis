@@ -26,8 +26,9 @@ type ItemRow = {
 };
 
 export function ensureHolidayMenu() {
-  getDb().exec(`
-    CREATE TABLE IF NOT EXISTS holiday_items (
+  const db = getDb();
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS holiday_items (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       business_id INTEGER NOT NULL,
       section TEXT NOT NULL,
@@ -35,21 +36,25 @@ export function ensureHolidayMenu() {
       description TEXT NOT NULL DEFAULT '',
       sort_order INTEGER NOT NULL DEFAULT 0,
       available INTEGER NOT NULL DEFAULT 1
-    );
-    CREATE TABLE IF NOT EXISTS holiday_sizes (
+    )`,
+  );
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS holiday_sizes (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       item_id INTEGER NOT NULL,
       label TEXT NOT NULL,
       price_cents INTEGER NOT NULL,
       sort_order INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE TABLE IF NOT EXISTS holiday_photos (
+    )`,
+  );
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS holiday_photos (
       item_id INTEGER PRIMARY KEY,
       content_type TEXT NOT NULL,
       bytes BLOB NOT NULL,
       updated_at TEXT NOT NULL
-    );
-  `);
+    )`,
+  );
 }
 
 function seedHolidayMenu(businessId: number) {
