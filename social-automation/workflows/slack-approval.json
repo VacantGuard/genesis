@@ -1,0 +1,475 @@
+{
+  "name": "MealPrepAI — Workflow 2: Slack Approval",
+  "active": false,
+  "nodes": [
+    {
+      "id": "w2000001-0000-4000-8000-000000000001",
+      "name": "Slack Interactivity Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [0, 200],
+      "webhookId": "PLACEHOLDER_SLACK_APPROVAL_WEBHOOK_ID",
+      "notes": "Configure Slack App Interactivity Request URL to this webhook. Enable Raw Body; if your n8n host does not preserve exact application/x-www-form-urlencoded raw bytes, terminate Slack HMAC verification in a trusted proxy in front of n8n.",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "mealprepai/slack-interactions",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "w2000001-0000-4000-8000-000000000002",
+      "name": "Verify Signature, Authorize & Parse",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 200],
+      "notes": "Requires NODE_FUNCTION_ALLOW_BUILTIN=crypto in n8n so node:crypto HMAC verification works. Fails closed if rawBody or SLACK_SIGNING_SECRET is missing.",
+      "parameters": {
+        "jsCode": "const crypto = require('node:crypto');\n\nfunction getHeader(headers, name) {\n  if (!headers || typeof headers !== 'object') return undefined;\n  const target = name.toLowerCase();\n  for (const [k, v] of Object.entries(headers)) {\n    if (k.toLowerCase() === target) return Array.isArray(v) ? v[0] : v;\n  }\n  return undefined;\n}\n\nconst item = $input.first();\nconst headers = item.json.headers || {};\nlet rawBody = typeof item.json.rawBody === 'string' ? item.json.rawBody : null;\nif (rawBody === null && item.binary?.data?.data) {\n  rawBody = Buffer.from(item.binary.data.data, 'base64').toString('utf8');\n}\n\nconst signingSecret = $env.SLACK_SIGNING_SECRET || '';\nconst tsHeader = getHeader(headers, 'x-slack-request-timestamp');\nconst sigHeader = getHeader(headers, 'x-slack-signature');\nconst nowSec = Math.floor(Date.now() / 1000);\n\nlet sigOk = false;\nlet rejectReason = 'invalid_signature';\nlet statusCode = 401;\n\nif (!signingSecret) {\n  rejectReason = 'missing_signing_secret';\n} else if (rawBody === null) {\n  rejectReason = 'missing_raw_body';\n} else if (!tsHeader || !sigHeader || !/^\\d+$/.test(String(tsHeader).trim())) {\n  rejectReason = 'missing_or_invalid_headers';\n} else if (Math.abs(nowSec - Number(tsHeader)) > 300) {\n  rejectReason = 'timestamp_out_of_window';\n} else {\n  const expected = 'v0=' + crypto.createHmac('sha256', signingSecret).update(`v0:${String(tsHeader).trim()}:${rawBody}`, 'utf8').digest('hex');\n  const a = Buffer.from(String(sigHeader).trim(), 'utf8');\n  const b = Buffer.from(expected, 'utf8');\n  if (a.length === b.length && crypto.timingSafeEqual(a, b)) {\n    sigOk = true;\n  } else {\n    rejectReason = 'signature_mismatch';\n  }\n}\n\nif (!sigOk) {\n  return [{ json: { ok: false, statusCode, reason: rejectReason } }];\n}\n\n// Parse Slack application/x-www-form-urlencoded payload field\nconst params = new URLSearchParams(rawBody);\nconst payloadStr = params.get('payload') || (typeof item.json.body?.payload === 'string' ? item.json.body.payload : '');\nlet payload;\ntry {\n  payload = JSON.parse(payloadStr);\n} catch {\n  return [{ json: { ok: false, statusCode: 400, reason: 'invalid_payload_json' } }];\n}\n\nconst ACTION_MAP = {\n  content_approve: 'approve',\n  content_reject: 'reject',\n  content_revise: 'revise_open',\n};\n\nlet parsed = null;\nif (payload.type === 'block_actions') {\n  const action = Array.isArray(payload.actions) ? payload.actions[0] : null;\n  const kind = ACTION_MAP[action?.action_id];\n  if (kind) {\n    try {\n      const val = JSON.parse(String(action.value || ''));\n      const contentId = String(val.content_id || '').trim();\n      const version = Number(val.version);\n      if (contentId && Number.isInteger(version) && version >= 1) {\n        parsed = {\n          kind,\n          contentId,\n          version,\n          triggerId: payload.trigger_id || null,\n          channelId: payload.channel?.id || payload.container?.channel_id || null,\n          messageTs: payload.message?.ts || payload.container?.message_ts || null,\n          userId: payload.user?.id || null,\n          teamId: payload.team?.id || null,\n          actionId: action.action_id,\n          actionTs: action.action_ts || '',\n          feedback: null,\n          dedupeKey: `slack_action:${payload.team?.id}:${payload.channel?.id || payload.container?.channel_id}:${payload.message?.ts || payload.container?.message_ts}:${action.action_id}:${action.action_ts}:${payload.user?.id}`,\n        };\n      }\n    } catch {}\n  }\n} else if (payload.type === 'view_submission' && payload.view?.callback_id === 'content_revise_modal') {\n  try {\n    const meta = JSON.parse(String(payload.view.private_metadata || ''));\n    const contentId = String(meta.content_id || '').trim();\n    const version = Number(meta.version);\n    const feedback = String(payload.view?.state?.values?.revision_feedback_block?.revision_feedback_input?.value || '').trim();\n    if (contentId && Number.isInteger(version) && version >= 1 && feedback) {\n      parsed = {\n        kind: 'revise_submit',\n        contentId,\n        version,\n        triggerId: null,\n        channelId: meta.channel_id || null,\n        messageTs: meta.message_ts || null,\n        userId: payload.user?.id || null,\n        teamId: payload.team?.id || null,\n        feedback,\n        dedupeKey: `slack_view:${payload.team?.id}:${payload.view.id}:${payload.view.hash || 'nohash'}:${payload.user?.id}`,\n      };\n    }\n  } catch {}\n}\n\nif (!parsed) {\n  return [{ json: { ok: false, statusCode: 400, reason: 'unsupported_or_malformed_action' } }];\n}\n\nconst allowedWorkspace = ($env.SLACK_WORKSPACE_ID || '').trim();\nconst allowedChannels = new Set([$env.SLACK_CHANNEL_ID, $env.SLACK_TEST_CHANNEL_ID].map((s) => (s || '').trim()).filter(Boolean));\nconst allowedUsers = new Set(($env.SLACK_APPROVER_USER_IDS || '').split(',').map((s) => s.trim()).filter(Boolean));\n\nif (payload.user?.is_bot) {\n  return [{ json: { ok: false, statusCode: 403, reason: 'bot_user_rejected' } }];\n}\nif (!allowedWorkspace || parsed.teamId !== allowedWorkspace) {\n  return [{ json: { ok: false, statusCode: 403, reason: 'unauthorized_workspace' } }];\n}\nif (!parsed.channelId || !allowedChannels.has(parsed.channelId)) {\n  return [{ json: { ok: false, statusCode: 403, reason: 'unauthorized_channel' } }];\n}\nif (!parsed.userId || !allowedUsers.has(parsed.userId)) {\n  return [{ json: { ok: false, statusCode: 403, reason: 'unauthorized_user' } }];\n}\n\nreturn [{\n  json: {\n    ok: true,\n    dryRun: ($env.DRY_RUN ?? 'true') !== 'false',\n    ...parsed,\n    nowIso: new Date().toISOString(),\n  },\n}];"
+      }
+    },
+    {
+      "id": "w2000001-0000-4000-8000-000000000003",
+      "name": "Signature & Auth Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [480, 200],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "auth-ok",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "w2000001-0000-4000-8000-000000000004",
+      "name": "Reject Unauthorized Request",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [720, 420],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: $json.reason }) }}",
+        "options": {
+          "responseCode": "={{ $json.statusCode || 403 }}"
+        }
+      }
+    },
+    {
+      "id": "w2000001-0000-4000-8000-000000000005",
+      "name": "Is Revise Modal Open?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [720, 120],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "revise-open",
+              "leftValue": "={{ $json.kind }}",
+              "rightValue": "revise_open",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "w2000001-0000-4000-8000-000000000006",
+      "name": "Open Slack Revise Modal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 0],
+      "notes": "Must execute within 3 seconds before Slack trigger_id expires.",
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/views.open",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json; charset=utf-8" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ trigger_id: $json.triggerId, view: { type: 'modal', callback_id: 'content_revise_modal', private_metadata: JSON.stringify({ content_id: $json.contentId, version: $json.version, channel_id: $json.channelId, message_ts: $json.messageTs }), title: { type: 'plain_text', text: 'Request Revision' }, submit: { type: 'plain_text', text: 'Regenerate' }, close: { type: 'plain_text', text: 'Cancel' }, blocks: [{ type: 'input', block_id: 'revision_feedback_block', label: { type: 'plain_text', text: 'What should change in the new version?' }, element: { type: 'plain_text_input', action_id: 'revision_feedback_input', multiline: true, placeholder: { type: 'plain_text', text: 'Describe caption, script, or graphic adjustments...' } } }] } }) }}",
+        "options": { "timeout": 2500 }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "PLACEHOLDER_SLACK_CREDENTIAL_ID",
+          "name": "Slack Bot Bearer Auth"
+        }
+      }
+    },
+    {
+      "id": "w2000001-0000-4000-8000-000000000007",
+      "name": "Ack Revise Modal (HTTP 200)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [1200, 0],
+      "parameters": {
+        "respondWith": "noData",
+        "options": { "responseCode": 200 }
+      }
+    },
+    {
+      "id": "w2000001-0000-4000-8000-000000000008",
+      "name": "Ack Slack Within 3s (HTTP 200)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [960, 220],
+      "notes": "Acknowledges Slack immediately (HTTP 200) so Turso updates and Slack card updates run asynchronously.",
+      "parameters": {
+        "respondWith": "noData",
+        "options": { "responseCode": 200 }
+      }
+    },
+    {
+      "id": "w2000001-0000-4000-8000-000000000009",
+      "name": "Dedupe Interaction in Turso",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1200, 220],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.TURSO_HTTP_URL || 'PLACEHOLDER_TURSO_HTTP_URL') + '/v2/pipeline' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'PRAGMA foreign_keys = ON' } }, { type: 'execute', stmt: { sql: 'INSERT OR IGNORE INTO processed_events (event_id, processed_at) VALUES (?, ?)', args: [{ type: 'text', value: $('Verify Signature, Authorize & Parse').first().json.dedupeKey }, { type: 'text', value: $('Verify Signature, Authorize & Parse').first().json.nowIso }] } }, { type: 'close' }] }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "PLACEHOLDER_TURSO_CREDENTIAL_ID",
+          "name": "Turso HTTP Bearer Auth"
+        }
+      }
+    },
+    {
+      "id": "w2000001-0000-4000-8000-000000000010",
+      "name": "Interaction Is New?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1440, 220],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "dedupe-inserted",
+              "leftValue": "={{ $json.results?.[1]?.response?.result?.affected_row_count }}",
+              "rightValue": 1,
+              "operator": { "type": "number", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "w2000001-0000-4000-8000-000000000011",
+      "name": "Load Content & Latest Version",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1680, 220],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.TURSO_HTTP_URL || 'PLACEHOLDER_TURSO_HTTP_URL') + '/v2/pipeline' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'PRAGMA foreign_keys = ON' } }, { type: 'execute', stmt: { sql: 'SELECT id, brand_id, week_key, slot, version, format, status, payload_json, media_url, media_hash, scheduled_at, slack_message_ts, slack_channel_id FROM content WHERE id = ?', args: [{ type: 'text', value: $('Verify Signature, Authorize & Parse').first().json.contentId }] } }, { type: 'execute', stmt: { sql: 'SELECT MAX(version) AS latest_version FROM content WHERE (brand_id, week_key, slot) = (SELECT brand_id, week_key, slot FROM content WHERE id = ?)', args: [{ type: 'text', value: $('Verify Signature, Authorize & Parse').first().json.contentId }] } }, { type: 'close' }] }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "PLACEHOLDER_TURSO_CREDENTIAL_ID",
+          "name": "Turso HTTP Bearer Auth"
+        }
+      }
+    },
+    {
+      "id": "w2000001-0000-4000-8000-000000000012",
+      "name": "Evaluate Action & Build Turso Batch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1920, 220],
+      "parameters": {
+        "jsCode": "const crypto = require('node:crypto');\n\nfunction parseRows(execResult) {\n  const res = execResult?.response?.result;\n  if (!res || !Array.isArray(res.cols) || !Array.isArray(res.rows)) return [];\n  return res.rows.map((row) => {\n    const obj = {};\n    res.cols.forEach((col, i) => {\n      const cell = row[i];\n      obj[col.name] = cell?.type === 'null' ? null : cell?.value;\n    });\n    return obj;\n  });\n}\n\nconst req = $('Verify Signature, Authorize & Parse').first().json;\nconst contentRows = parseRows($json.results?.[1]);\nconst latestRows = parseRows($json.results?.[2]);\nconst content = contentRows[0] || null;\nconst latestVersion = Number(latestRows[0]?.latest_version ?? 0);\nconst nowIso = new Date().toISOString();\n\nif (!content) {\n  return [{ json: { decision: 'refuse', reason: 'Content record not found.', req } }];\n}\nif (Number(content.version) !== req.version || Number(content.version) !== latestVersion) {\n  return [{ json: { decision: 'refuse', reason: `Stale version v${req.version}. Latest version is v${latestVersion}.`, req, content } }];\n}\nif (content.status !== 'pending_approval') {\n  return [{ json: { decision: 'refuse', reason: `Item is already in status \"${content.status}\".`, req, content } }];\n}\n\nif (req.kind === 'reject') {\n  return [{\n    json: {\n      decision: 'execute_db',\n      action: 'reject',\n      req,\n      content,\n      tursoBody: {\n        requests: [\n          { type: 'execute', stmt: { sql: 'PRAGMA foreign_keys = ON' } },\n          {\n            type: 'execute',\n            stmt: {\n              sql: \"UPDATE content SET status = 'rejected', updated_at = ? WHERE id = ? AND version = ? AND status = 'pending_approval'\",\n              args: [\n                { type: 'text', value: nowIso },\n                { type: 'text', value: content.id },\n                { type: 'integer', value: String(content.version) },\n              ],\n            },\n          },\n          { type: 'close' },\n        ],\n      },\n    },\n  }];\n}\n\nif (req.kind === 'revise_submit') {\n  return [{\n    json: {\n      decision: 'execute_db',\n      action: 'revise_submit',\n      req,\n      content,\n      nextVersion: Number(content.version) + 1,\n      tursoBody: {\n        requests: [\n          { type: 'execute', stmt: { sql: 'PRAGMA foreign_keys = ON' } },\n          {\n            type: 'execute',\n            stmt: {\n              sql: \"UPDATE content SET status = 'superseded', revision_feedback = ?, updated_at = ? WHERE id = ? AND version = ? AND status = 'pending_approval'\",\n              args: [\n                { type: 'text', value: req.feedback },\n                { type: 'text', value: nowIso },\n                { type: 'text', value: content.id },\n                { type: 'integer', value: String(content.version) },\n              ],\n            },\n          },\n          { type: 'close' },\n        ],\n      },\n    },\n  }];\n}\n\n// Approve preconditions: complete media, immutable captions, future schedule, configured accounts\nif (!content.media_url || !content.media_hash) {\n  return [{ json: { decision: 'refuse', reason: 'Media asset is incomplete; cannot approve.', req, content } }];\n}\nlet payloadObj;\ntry {\n  payloadObj = JSON.parse(content.payload_json);\n} catch {\n  return [{ json: { decision: 'refuse', reason: 'Stored payload_json is invalid.', req, content } }];\n}\nconst fbCaption = String(payloadObj?.facebook_caption || '').trim();\nconst igCaption = String(payloadObj?.instagram_caption || '').trim();\nif (!fbCaption || !igCaption) {\n  return [{ json: { decision: 'refuse', reason: 'Both Facebook and Instagram captions are required.', req, content } }];\n}\nif (Date.parse(content.scheduled_at) <= Date.parse(nowIso)) {\n  return [{ json: { decision: 'refuse', reason: 'Scheduled slot has expired. Reschedule and request fresh approval.', req, content } }];\n}\n\nconst fbAccountId = ($env.METRICOOL_FACEBOOK_ACCOUNT_ID || '').trim();\nconst igAccountId = ($env.METRICOOL_INSTAGRAM_ACCOUNT_ID || '').trim();\nif (!fbAccountId || !igAccountId) {\n  return [{ json: { decision: 'refuse', reason: 'Destination accounts (METRICOOL_FACEBOOK_ACCOUNT_ID / METRICOOL_INSTAGRAM_ACCOUNT_ID) are not configured.', req, content } }];\n}\n\nconst accounts = [\n  { platform: 'facebook', accountId: fbAccountId },\n  { platform: 'instagram', accountId: igAccountId },\n].sort((a, b) => a.platform.localeCompare(b.platform));\n\nconst canonical = JSON.stringify({\n  v: 1,\n  facebookCaption: fbCaption,\n  instagramCaption: igCaption,\n  mediaHash: String(content.media_hash).trim().toLowerCase(),\n  accounts,\n  scheduledAtUtc: new Date(Date.parse(content.scheduled_at)).toISOString(),\n});\nconst approvedHash = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');\nconst fbPubId = `pub_${content.id}_facebook`;\nconst igPubId = `pub_${content.id}_instagram`;\n\nreturn [{\n  json: {\n    decision: 'execute_db',\n    action: 'approve',\n    req,\n    content,\n    approvedHash,\n    nowIso,\n    tursoBody: {\n      requests: [\n        { type: 'execute', stmt: { sql: 'PRAGMA foreign_keys = ON' } },\n        {\n          type: 'batch',\n          batch: {\n            steps: [\n              { stmt: { sql: 'BEGIN IMMEDIATE' } },\n              {\n                condition: { type: 'ok', step: 0 },\n                stmt: {\n                  sql: \"UPDATE content SET status = 'approved', approved_hash = ?, approved_by = ?, approved_at = ?, updated_at = ? WHERE id = ? AND version = ? AND status = 'pending_approval'\",\n                  args: [\n                    { type: 'text', value: approvedHash },\n                    { type: 'text', value: req.userId },\n                    { type: 'text', value: nowIso },\n                    { type: 'text', value: nowIso },\n                    { type: 'text', value: content.id },\n                    { type: 'integer', value: String(content.version) },\n                  ],\n                },\n              },\n              {\n                condition: { type: 'ok', step: 1 },\n                stmt: {\n                  sql: \"INSERT INTO publications (id, content_id, platform, account_id, status, scheduled_at) SELECT ?, ?, 'facebook', ?, 'queued', ? WHERE EXISTS (SELECT 1 FROM content WHERE id = ? AND status = 'approved' AND approved_hash = ?)\",\n                  args: [\n                    { type: 'text', value: fbPubId },\n                    { type: 'text', value: content.id },\n                    { type: 'text', value: fbAccountId },\n                    { type: 'text', value: content.scheduled_at },\n                    { type: 'text', value: content.id },\n                    { type: 'text', value: approvedHash },\n                  ],\n                },\n              },\n              {\n                condition: { type: 'ok', step: 2 },\n                stmt: {\n                  sql: \"INSERT INTO publications (id, content_id, platform, account_id, status, scheduled_at) SELECT ?, ?, 'instagram', ?, 'queued', ? WHERE EXISTS (SELECT 1 FROM content WHERE id = ? AND status = 'approved' AND approved_hash = ?)\",\n                  args: [\n                    { type: 'text', value: igPubId },\n                    { type: 'text', value: content.id },\n                    { type: 'text', value: igAccountId },\n                    { type: 'text', value: content.scheduled_at },\n                    { type: 'text', value: content.id },\n                    { type: 'text', value: approvedHash },\n                  ],\n                },\n              },\n              { condition: { type: 'ok', step: 3 }, stmt: { sql: 'COMMIT' } },\n              { condition: { type: 'not', cond: { type: 'ok', step: 4 } }, stmt: { sql: 'ROLLBACK' } },\n            ],\n          },\n        },\n        { type: 'close' },\n      ],\n    },\n  },\n}];"
+      }
+    },
+    {
+      "id": "w2000001-0000-4000-8000-000000000013",
+      "name": "Proceed with DB Update?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [2160, 220],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "proceed-db",
+              "leftValue": "={{ $json.decision }}",
+              "rightValue": "execute_db",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "w2000001-0000-4000-8000-000000000014",
+      "name": "Post Refusal Notice to Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2400, 400],
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json; charset=utf-8" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $json.req.channelId, thread_ts: $json.req.messageTs, text: `Action refused for ${$json.req.contentId} v${$json.req.version}: ${$json.reason}` }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "PLACEHOLDER_SLACK_CREDENTIAL_ID",
+          "name": "Slack Bot Bearer Auth"
+        }
+      }
+    },
+    {
+      "id": "w2000001-0000-4000-8000-000000000015",
+      "name": "Execute Atomic Turso Update",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2400, 140],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.TURSO_HTTP_URL || 'PLACEHOLDER_TURSO_HTTP_URL') + '/v2/pipeline' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.tursoBody) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "PLACEHOLDER_TURSO_CREDENTIAL_ID",
+          "name": "Turso HTTP Bearer Auth"
+        }
+      }
+    },
+    {
+      "id": "w2000001-0000-4000-8000-000000000016",
+      "name": "Verify Update & Format Slack Card",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2640, 140],
+      "parameters": {
+        "jsCode": "const ctx = $('Evaluate Action & Build Turso Batch').first().json;\nconst res = $json.results?.[1];\nlet affected = 0;\nif (ctx.action === 'approve') {\n  const step1 = res?.response?.result?.step_results?.[1];\n  const stepErrors = (res?.response?.result?.step_errors || []).filter(Boolean);\n  if (stepErrors.length > 0) {\n    throw new Error(`Approval transaction failed: ${stepErrors[0].message || 'unknown error'}`);\n  }\n  affected = Number(step1?.affected_row_count ?? 0);\n} else {\n  affected = Number(res?.response?.result?.affected_row_count ?? 0);\n}\n\nconst dryPrefix = ctx.req.dryRun ? '[DRY RUN] ' : '';\nconst channel = ctx.content.slack_channel_id || ctx.req.channelId;\nconst ts = ctx.content.slack_message_ts || ctx.req.messageTs;\n\nif (affected !== 1) {\n  return [{\n    json: {\n      updated: false,\n      triggerRegen: false,\n      slackEndpoint: 'https://slack.com/api/chat.postMessage',\n      slackBody: {\n        channel,\n        thread_ts: ts,\n        text: `${dryPrefix}No state change for ${ctx.content.id} v${ctx.content.version}: item was already updated concurrently.`,\n      },\n    },\n  }];\n}\n\nlet statusLine = '';\nif (ctx.action === 'approve') {\n  statusLine = `Approved by <@${ctx.req.userId}> | Queued for Facebook & Instagram | Hash \\`${ctx.approvedHash.slice(0, 12)}\\``;\n} else if (ctx.action === 'reject') {\n  statusLine = `Rejected and archived by <@${ctx.req.userId}>. No publications scheduled.`;\n} else {\n  statusLine = `Revision requested by <@${ctx.req.userId}> -> superseded v${ctx.content.version}, generating v${ctx.nextVersion}.`;\n}\n\nreturn [{\n  json: {\n    updated: true,\n    triggerRegen: ctx.action === 'revise_submit',\n    regenPayload: ctx.action === 'revise_submit' ? {\n      brandId: ctx.content.brand_id,\n      weekKey: ctx.content.week_key,\n      slot: Number(ctx.content.slot),\n      nextVersion: ctx.nextVersion,\n      previousContentId: ctx.content.id,\n      revisionFeedback: ctx.req.feedback,\n      requestedBy: ctx.req.userId,\n      channelId: channel,\n    } : null,\n    slackEndpoint: 'https://slack.com/api/chat.update',\n    slackBody: {\n      channel,\n      ts,\n      text: `${dryPrefix}${statusLine}`,\n      blocks: [\n        {\n          type: 'section',\n          text: {\n            type: 'mrkdwn',\n            text: `${dryPrefix}*Slot ${ctx.content.slot} (${ctx.content.format}) — v${ctx.content.version}*\\n${statusLine}`,\n          },\n        },\n      ],\n    },\n  },\n}];"
+      }
+    },
+    {
+      "id": "w2000001-0000-4000-8000-000000000017",
+      "name": "Update Slack Approval Message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2880, 140],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.slackEndpoint }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json; charset=utf-8" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.slackBody) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "PLACEHOLDER_SLACK_CREDENTIAL_ID",
+          "name": "Slack Bot Bearer Auth"
+        }
+      }
+    },
+    {
+      "id": "w2000001-0000-4000-8000-000000000018",
+      "name": "Trigger Regeneration?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [3120, 140],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "do-regen",
+              "leftValue": "={{ $('Verify Update & Format Slack Card').first().json.triggerRegen }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "w2000001-0000-4000-8000-000000000019",
+      "name": "Call Workflow 1 Regeneration Webhook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3360, 140],
+      "notes": "Calls Workflow 1 Revise Regeneration Webhook to create version N+1 with human feedback.",
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_CONTENT_REGEN_WEBHOOK_URL || 'PLACEHOLDER_N8N_CONTENT_REGEN_WEBHOOK_URL' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Verify Update & Format Slack Card').first().json.regenPayload) }}",
+        "options": { "timeout": 15000 }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "PLACEHOLDER_INTERNAL_WEBHOOK_CREDENTIAL_ID",
+          "name": "Internal Workflow Webhook Auth"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Slack Interactivity Webhook": {
+      "main": [[{ "node": "Verify Signature, Authorize & Parse", "type": "main", "index": 0 }]]
+    },
+    "Verify Signature, Authorize & Parse": {
+      "main": [[{ "node": "Signature & Auth Valid?", "type": "main", "index": 0 }]]
+    },
+    "Signature & Auth Valid?": {
+      "main": [
+        [{ "node": "Is Revise Modal Open?", "type": "main", "index": 0 }],
+        [{ "node": "Reject Unauthorized Request", "type": "main", "index": 0 }]
+      ]
+    },
+    "Is Revise Modal Open?": {
+      "main": [
+        [{ "node": "Open Slack Revise Modal", "type": "main", "index": 0 }],
+        [{ "node": "Ack Slack Within 3s (HTTP 200)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Open Slack Revise Modal": {
+      "main": [[{ "node": "Ack Revise Modal (HTTP 200)", "type": "main", "index": 0 }]]
+    },
+    "Ack Slack Within 3s (HTTP 200)": {
+      "main": [[{ "node": "Dedupe Interaction in Turso", "type": "main", "index": 0 }]]
+    },
+    "Dedupe Interaction in Turso": {
+      "main": [[{ "node": "Interaction Is New?", "type": "main", "index": 0 }]]
+    },
+    "Interaction Is New?": {
+      "main": [
+        [{ "node": "Load Content & Latest Version", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "Load Content & Latest Version": {
+      "main": [[{ "node": "Evaluate Action & Build Turso Batch", "type": "main", "index": 0 }]]
+    },
+    "Evaluate Action & Build Turso Batch": {
+      "main": [[{ "node": "Proceed with DB Update?", "type": "main", "index": 0 }]]
+    },
+    "Proceed with DB Update?": {
+      "main": [
+        [{ "node": "Execute Atomic Turso Update", "type": "main", "index": 0 }],
+        [{ "node": "Post Refusal Notice to Slack", "type": "main", "index": 0 }]
+      ]
+    },
+    "Execute Atomic Turso Update": {
+      "main": [[{ "node": "Verify Update & Format Slack Card", "type": "main", "index": 0 }]]
+    },
+    "Verify Update & Format Slack Card": {
+      "main": [[{ "node": "Update Slack Approval Message", "type": "main", "index": 0 }]]
+    },
+    "Update Slack Approval Message": {
+      "main": [[{ "node": "Trigger Regeneration?", "type": "main", "index": 0 }]]
+    },
+    "Trigger Regeneration?": {
+      "main": [
+        [{ "node": "Call Workflow 1 Regeneration Webhook", "type": "main", "index": 0 }],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Chicago",
+    "errorWorkflow": "PLACEHOLDER_ERROR_WORKFLOW_ID"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    { "name": "mealprepai" },
+    { "name": "workflow-2" }
+  ]
+}

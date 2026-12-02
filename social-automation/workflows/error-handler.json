@@ -1,0 +1,96 @@
+{
+  "name": "MealPrepAI — Error Handler",
+  "active": false,
+  "nodes": [
+    {
+      "id": "e1000001-0000-4000-8000-000000000001",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [0, 0],
+      "parameters": {}
+    },
+    {
+      "id": "e1000001-0000-4000-8000-000000000002",
+      "name": "Sanitize Error Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [260, 0],
+      "parameters": {
+        "jsCode": "const SECRET_PATTERNS = [\n  { re: /(Bearer\\s+)[A-Za-z0-9._~+/=-]{8,}/gi, replacement: '$1[REDACTED]' },\n  { re: /\\b(xox[baprs]-[A-Za-z0-9-]{8,})/gi, replacement: '[REDACTED_SLACK_TOKEN]' },\n  { re: /\\b(sk-[A-Za-z0-9_-]{12,})/gi, replacement: '[REDACTED_API_KEY]' },\n  { re: /\\b(vercel_blob_rw_[A-Za-z0-9_-]+)/gi, replacement: '[REDACTED_BLOB_TOKEN]' },\n  {\n    re: /((?:x-api-key|x-mc-auth|authorization|signing_secret|userToken|token)\\s*[:=]\\s*[\"']?)([^\\s\"',&}]+)/gi,\n    replacement: '$1[REDACTED]',\n  },\n];\n\nfunction sanitizeErrorMessage(input, maxLength = 500) {\n  let text = String(input ?? 'Unknown workflow error');\n  for (const { re, replacement } of SECRET_PATTERNS) {\n    text = text.replace(re, replacement);\n  }\n  text = text.replace(/\\s+/g, ' ').trim();\n  return text.length > maxLength ? `${text.slice(0, maxLength - 3)}...` : text;\n}\n\nconst dryRun = ($env.DRY_RUN ?? 'true') !== 'false';\nconst channel = dryRun\n  ? ($env.SLACK_TEST_CHANNEL_ID || $env.SLACK_ERROR_CHANNEL_ID || 'PLACEHOLDER_SLACK_ERROR_CHANNEL_ID')\n  : ($env.SLACK_ERROR_CHANNEL_ID || $env.SLACK_CHANNEL_ID || 'PLACEHOLDER_SLACK_ERROR_CHANNEL_ID');\n\nreturn items.map((item) => {\n  const data = item.json || {};\n  const workflowName = data.workflow?.name || 'Unknown workflow';\n  const workflowId = data.workflow?.id || 'unknown';\n  const executionId = data.execution?.id || 'unknown';\n  const failingNode = data.execution?.lastNodeExecuted || 'unknown';\n  const rawMsg = data.execution?.error?.message || data.execution?.error?.description || 'Unhandled execution error';\n  const sanitizedError = sanitizeErrorMessage(rawMsg);\n  const prefix = dryRun ? '[DRY RUN] ' : '';\n\n  return {\n    json: {\n      channel,\n      workflowName,\n      workflowId,\n      executionId,\n      failingNode,\n      sanitizedError,\n      slackBody: {\n        channel,\n        text: `${prefix}n8n error in ${workflowName} (run ${executionId}): ${sanitizedError}`,\n        blocks: [\n          {\n            type: 'header',\n            text: { type: 'plain_text', text: `${prefix}Workflow Error Alert` },\n          },\n          {\n            type: 'section',\n            fields: [\n              { type: 'mrkdwn', text: `*Workflow:*\\n${workflowName} (\\`${workflowId}\\`)` },\n              { type: 'mrkdwn', text: `*Execution ID:*\\n\\`${executionId}\\`` },\n              { type: 'mrkdwn', text: `*Failing Node:*\\n\\`${failingNode}\\`` },\n              { type: 'mrkdwn', text: `*Environment:*\\n\\`${$env.APP_ENV || 'dev'}\\`` },\n            ],\n          },\n          {\n            type: 'section',\n            text: { type: 'mrkdwn', text: `*Sanitized Error:*\\n\\`\\`\\`${sanitizedError}\\`\\`\\`` },\n          },\n        ],\n      },\n    },\n  };\n});"
+      }
+    },
+    {
+      "id": "e1000001-0000-4000-8000-000000000003",
+      "name": "Post Error Alert to Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [520, 0],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json; charset=utf-8"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.slackBody) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "PLACEHOLDER_SLACK_CREDENTIAL_ID",
+          "name": "Slack Bot Bearer Auth"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Sanitize Error Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sanitize Error Alert": {
+      "main": [
+        [
+          {
+            "node": "Post Error Alert to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Chicago"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    { "name": "mealprepai" },
+    { "name": "error-handling" }
+  ]
+}

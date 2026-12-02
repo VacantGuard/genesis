@@ -1,0 +1,972 @@
+{
+  "name": "MealPrepAI — Workflow 3: Publishing & Analytics",
+  "active": false,
+  "nodes": [
+    {
+      "id": "w3000001-0000-4000-8000-000000000001",
+      "name": "Every 15 Minutes Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 140],
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "minutes", "minutesInterval": 15 }]
+        }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000002",
+      "name": "Select Approved Queued Publications",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [260, 0],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.TURSO_HTTP_URL || 'PLACEHOLDER_TURSO_HTTP_URL') + '/v2/pipeline' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Content-Type", "value": "application/json" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'PRAGMA foreign_keys = ON' } }, { type: 'execute', stmt: { sql: \"SELECT p.id, p.content_id, p.platform, p.account_id, p.status, p.attempts, p.scheduled_at, c.version, c.format, c.status AS content_status, c.payload_json, c.media_url, c.media_hash, c.approved_hash, c.scheduled_at AS content_scheduled_at, b.timezone FROM publications p JOIN content c ON c.id = p.content_id JOIN brand_settings b ON b.id = c.brand_id WHERE p.status = 'queued' AND c.status = 'approved' AND p.attempts < ? ORDER BY p.scheduled_at ASC LIMIT 20\", args: [{ type: 'integer', value: String($env.MAX_PUBLISH_ATTEMPTS || 5) }] } }, { type: 'close' }] }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": { "id": "PLACEHOLDER_TURSO_CREDENTIAL_ID", "name": "Turso HTTP Bearer Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000003",
+      "name": "Expand Queued Publications",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [520, 0],
+      "parameters": {
+        "jsCode": "const res = $json.results?.[1]?.response?.result;\nif (!res || !Array.isArray(res.rows) || res.rows.length === 0) return [];\nconst leaseSeconds = Number($env.LEASE_SECONDS || 300);\nconst dryRun = ($env.DRY_RUN ?? 'true') !== 'false';\nconst slackChannelId = dryRun\n  ? ($env.SLACK_TEST_CHANNEL_ID || $env.SLACK_CHANNEL_ID || 'PLACEHOLDER_SLACK_TEST_CHANNEL_ID')\n  : ($env.SLACK_CHANNEL_ID || 'PLACEHOLDER_SLACK_CHANNEL_ID');\n\nreturn res.rows.map((row) => {\n  const obj = {};\n  res.cols.forEach((col, i) => { obj[col.name] = row[i]?.type === 'null' ? null : row[i]?.value; });\n  return {\n    json: {\n      ...obj,\n      dryRun,\n      slackChannelId,\n      leaseUntil: new Date(Date.now() + leaseSeconds * 1000).toISOString(),\n      nowIso: new Date().toISOString(),\n    },\n  };\n});"
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000004",
+      "name": "Loop Queued Publications",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [760, 0],
+      "parameters": { "batchSize": 1, "options": {} }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000005",
+      "name": "Atomic Claim Publication with Lease",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1020, 0],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.TURSO_HTTP_URL || 'PLACEHOLDER_TURSO_HTTP_URL') + '/v2/pipeline' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Content-Type", "value": "application/json" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'PRAGMA foreign_keys = ON' } }, { type: 'execute', stmt: { sql: \"UPDATE publications SET status = 'submitting', lease_until = ?, attempts = attempts + 1 WHERE id = ? AND status = 'queued'\", args: [{ type: 'text', value: $json.leaseUntil }, { type: 'text', value: $json.id }] } }, { type: 'close' }] }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": { "id": "PLACEHOLDER_TURSO_CREDENTIAL_ID", "name": "Turso HTTP Bearer Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000006",
+      "name": "Claim Won?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1260, 0],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [{ "id": "won", "leftValue": "={{ $json.results?.[1]?.response?.result?.affected_row_count }}", "rightValue": 1, "operator": { "type": "number", "operation": "equals" } }],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000007",
+      "name": "Validate Approval Hash & Build Metricool Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1500, 0],
+      "notes": "Recomputes canonical SHA-256 approved_hash before submitting to Metricool. Formats local dateTime in brand timezone.",
+      "parameters": {
+        "jsCode": "const crypto = require('node:crypto');\nconst pub = $('Loop Queued Publications').item.json;\nconst nowMs = Date.now();\nconst schedMs = Date.parse(pub.scheduled_at);\n\nif (pub.content_status !== 'approved') {\n  return [{ json: { ...pub, valid: false, reason: 'Content is not approved' } }];\n}\nif (!pub.media_url || !pub.media_hash || !pub.approved_hash) {\n  return [{ json: { ...pub, valid: false, reason: 'Missing media_url, media_hash, or approved_hash' } }];\n}\nif (Number.isNaN(schedMs) || schedMs <= nowMs) {\n  return [{ json: { ...pub, valid: false, reason: 'Scheduled timestamp has expired; requires rescheduling and fresh approval' } }];\n}\n\nlet payload;\ntry { payload = JSON.parse(pub.payload_json); } catch {\n  return [{ json: { ...pub, valid: false, reason: 'Corrupt payload_json' } }];\n}\nconst fbAccountId = ($env.METRICOOL_FACEBOOK_ACCOUNT_ID || '').trim();\nconst igAccountId = ($env.METRICOOL_INSTAGRAM_ACCOUNT_ID || '').trim();\nconst accounts = [\n  { platform: 'facebook', accountId: fbAccountId },\n  { platform: 'instagram', accountId: igAccountId },\n].sort((a, b) => a.platform.localeCompare(b.platform));\n\nconst canonical = JSON.stringify({\n  v: 1,\n  facebookCaption: String(payload.facebook_caption || '').trim(),\n  instagramCaption: String(payload.instagram_caption || '').trim(),\n  mediaHash: String(pub.media_hash).trim().toLowerCase(),\n  accounts,\n  scheduledAtUtc: new Date(Date.parse(pub.content_scheduled_at)).toISOString(),\n});\nconst recomputed = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');\nconst a = Buffer.from(String(pub.approved_hash).toLowerCase(), 'utf8');\nconst b = Buffer.from(recomputed, 'utf8');\nif (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {\n  return [{ json: { ...pub, valid: false, reason: 'Approval hash mismatch; content or destination changed after approval' } }];\n}\n\nconst tz = pub.timezone || $env.BRAND_TIMEZONE || 'America/Chicago';\nconst parts = {};\nfor (const p of new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(schedMs))) {\n  if (p.type !== 'literal') parts[p.type] = p.value;\n}\nconst localDateTime = `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}`;\nconst captionBase = pub.platform === 'facebook' ? payload.facebook_caption : payload.instagram_caption;\nconst hashtags = Array.isArray(payload.hashtags) && payload.hashtags.length > 0 ? '\\n\\n' + payload.hashtags.join(' ') : '';\n\n// Verified Metricool v2 scheduler payload (network-specific type verified for REEL/POST; confirm exact feed post type against account Swagger)\nconst metricoolBody = {\n  publicationDate: { dateTime: localDateTime, timezone: tz },\n  text: `${String(captionBase).trim()}${hashtags}`,\n  providers: [{ network: pub.platform }],\n  media: [pub.media_url],\n  saveExternalMediaFiles: true,\n  autoPublish: true,\n  draft: false,\n};\nif (pub.platform === 'facebook') {\n  metricoolBody.facebookData = { type: pub.format === 'video' ? 'REEL' : 'POST' };\n} else if (pub.platform === 'instagram') {\n  metricoolBody.instagramData = { type: pub.format === 'video' ? 'REEL' : 'POST' };\n}\n\nreturn [{ json: { ...pub, valid: true, metricoolBody } }];"
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000008",
+      "name": "Pre-Publish Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1760, 0],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [{ "id": "pre-ok", "leftValue": "={{ $json.valid }}", "rightValue": true, "operator": { "type": "boolean", "operation": "equals" } }],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000009",
+      "name": "Dry-Run Mode Enabled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [2020, -60],
+      "notes": "Fail-safe: DRY_RUN defaults to true and blocks all live Metricool write calls.",
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [{ "id": "is-dry", "leftValue": "={{ $json.dryRun }}", "rightValue": true, "operator": { "type": "boolean", "operation": "equals" } }],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000010",
+      "name": "Release Lease (Dry-Run)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2280, -220],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.TURSO_HTTP_URL || 'PLACEHOLDER_TURSO_HTTP_URL') + '/v2/pipeline' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Content-Type", "value": "application/json" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'PRAGMA foreign_keys = ON' } }, { type: 'execute', stmt: { sql: \"UPDATE publications SET status = 'queued', lease_until = NULL, attempts = MAX(0, attempts - 1) WHERE id = ? AND status = 'submitting'\", args: [{ type: 'text', value: $json.id }] } }, { type: 'close' }] }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": { "id": "PLACEHOLDER_TURSO_CREDENTIAL_ID", "name": "Turso HTTP Bearer Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000011",
+      "name": "Notify Slack Dry-Run Skip",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2540, -220],
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Content-Type", "value": "application/json; charset=utf-8" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $('Validate Approval Hash & Build Metricool Payload').first().json.slackChannelId, text: `[DRY RUN] Validated ${$('Validate Approval Hash & Build Metricool Payload').first().json.id} (${$('Validate Approval Hash & Build Metricool Payload').first().json.platform}); Metricool POST skipped because DRY_RUN=true.` }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": { "id": "PLACEHOLDER_SLACK_CREDENTIAL_ID", "name": "Slack Bot Bearer Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000012",
+      "name": "Metricool Schedule Post",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2280, 0],
+      "onError": "continueRegularOutput",
+      "notes": "Verified Metricool endpoint POST /v2/scheduler/posts with X-Mc-Auth header and blogId/userId query params. Do NOT enable auto-retry here: ambiguous timeouts must reconcile before retrying to prevent duplicate posts.",
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://app.metricool.com/api/v2/scheduler/posts?blogId=' + encodeURIComponent($env.METRICOOL_BLOG_ID || 'PLACEHOLDER_METRICOOL_BLOG_ID') + '&userId=' + encodeURIComponent($env.METRICOOL_USER_ID || 'PLACEHOLDER_METRICOOL_USER_ID') }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Content-Type", "value": "application/json" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.metricoolBody) }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "PLACEHOLDER_METRICOOL_CREDENTIAL_ID", "name": "Metricool API Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000013",
+      "name": "Classify Metricool Submit Outcome",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2540, 0],
+      "notes": "PLACEHOLDER_VERIFY_METRICOOL_SWAGGER: Confirm exact remote ID field path in Metricool POST /v2/scheduler/posts response (body.data.id vs body.id).",
+      "parameters": {
+        "jsCode": "const pub = $('Validate Approval Hash & Build Metricool Payload').first().json;\nconst statusCode = $json.statusCode ?? null;\nconst body = $json.body || {};\nconst timedOut = Boolean($json.error) && !statusCode;\n\nif (timedOut || statusCode === null || statusCode === 0) {\n  return [{ json: { ...pub, outcome: 'needs_review', errorDetail: 'Timeout or ambiguous network error during Metricool create; do not blind retry.' } }];\n}\nif (statusCode >= 200 && statusCode < 300) {\n  const remoteId = String(body.data?.id ?? body.id ?? '');\n  if (!remoteId) {\n    return [{ json: { ...pub, outcome: 'needs_review', errorDetail: '2xx from Metricool but remote post ID path not found (verify Swagger response schema).' } }];\n  }\n  return [{ json: { ...pub, outcome: 'scheduled', remoteId } }];\n}\nif (statusCode === 429 || statusCode >= 500) {\n  return [{ json: { ...pub, outcome: 'retry', errorDetail: `Transient HTTP ${statusCode} from Metricool; requeued for backoff.` } }];\n}\nreturn [{ json: { ...pub, outcome: 'failed', errorDetail: `Non-retryable HTTP ${statusCode} from Metricool; manual intervention required.` } }];"
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000014",
+      "name": "Switch Submit Outcome",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [2800, 0],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "outputKey": "scheduled",
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict" },
+                "conditions": [{ "id": "s-ok", "leftValue": "={{ $json.outcome }}", "rightValue": "scheduled", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              }
+            },
+            {
+              "outputKey": "retry",
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict" },
+                "conditions": [{ "id": "s-retry", "leftValue": "={{ $json.outcome }}", "rightValue": "retry", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              }
+            },
+            {
+              "outputKey": "needs_review",
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict" },
+                "conditions": [{ "id": "s-rev", "leftValue": "={{ $json.outcome }}", "rightValue": "needs_review", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": { "fallbackOutput": "extra" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000015",
+      "name": "Save Scheduled & Remote ID in Turso",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3080, -140],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.TURSO_HTTP_URL || 'PLACEHOLDER_TURSO_HTTP_URL') + '/v2/pipeline' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Content-Type", "value": "application/json" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'PRAGMA foreign_keys = ON' } }, { type: 'execute', stmt: { sql: \"UPDATE publications SET status = 'scheduled', remote_id = ?, lease_until = NULL, last_error = NULL WHERE id = ?\", args: [{ type: 'text', value: $json.remoteId }, { type: 'text', value: $json.id }] } }, { type: 'close' }] }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": { "id": "PLACEHOLDER_TURSO_CREDENTIAL_ID", "name": "Turso HTTP Bearer Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000016",
+      "name": "Requeue Publication (429/5xx Backoff)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3080, 0],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.TURSO_HTTP_URL || 'PLACEHOLDER_TURSO_HTTP_URL') + '/v2/pipeline' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Content-Type", "value": "application/json" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'PRAGMA foreign_keys = ON' } }, { type: 'execute', stmt: { sql: \"UPDATE publications SET status = 'queued', lease_until = NULL, last_error = ? WHERE id = ?\", args: [{ type: 'text', value: $json.errorDetail }, { type: 'text', value: $json.id }] } }, { type: 'close' }] }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": { "id": "PLACEHOLDER_TURSO_CREDENTIAL_ID", "name": "Turso HTTP Bearer Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000017",
+      "name": "Mark Needs Review & Alert Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3080, 140],
+      "notes": "Marks ambiguous timeout submissions needs_review rather than blind retrying. Owner can also wire GET /v2/scheduler/posts lookup once Swagger start/end query params and matching fields are confirmed (PLACEHOLDER_VERIFY_METRICOOL_SWAGGER).",
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.TURSO_HTTP_URL || 'PLACEHOLDER_TURSO_HTTP_URL') + '/v2/pipeline' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Content-Type", "value": "application/json" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'PRAGMA foreign_keys = ON' } }, { type: 'execute', stmt: { sql: \"UPDATE publications SET status = 'needs_review', lease_until = NULL, last_error = ? WHERE id = ?\", args: [{ type: 'text', value: $json.errorDetail || $json.reason || 'Ambiguous publish state' }, { type: 'text', value: $json.id }] } }, { type: 'close' }] }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": { "id": "PLACEHOLDER_TURSO_CREDENTIAL_ID", "name": "Turso HTTP Bearer Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000018",
+      "name": "Mark Publication Failed in Turso",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3080, 280],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.TURSO_HTTP_URL || 'PLACEHOLDER_TURSO_HTTP_URL') + '/v2/pipeline' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Content-Type", "value": "application/json" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'PRAGMA foreign_keys = ON' } }, { type: 'execute', stmt: { sql: \"UPDATE publications SET status = 'failed', lease_until = NULL, last_error = ? WHERE id = ?\", args: [{ type: 'text', value: $json.errorDetail || $json.reason || 'Publish validation/auth error' }, { type: 'text', value: $json.id }] } }, { type: 'close' }] }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": { "id": "PLACEHOLDER_TURSO_CREDENTIAL_ID", "name": "Turso HTTP Bearer Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000019",
+      "name": "Post Publish Intervention Alert to Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3360, 200],
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Content-Type", "value": "application/json; charset=utf-8" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $('Loop Queued Publications').item.json.slackChannelId, text: `Publication ${$('Loop Queued Publications').item.json.id} (${$('Loop Queued Publications').item.json.platform}) requires attention: ${$('Classify Metricool Submit Outcome').first()?.json?.errorDetail || $('Validate Approval Hash & Build Metricool Payload').first()?.json?.reason || 'see Turso publications.last_error'}` }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": { "id": "PLACEHOLDER_SLACK_CREDENTIAL_ID", "name": "Slack Bot Bearer Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000020",
+      "name": "Select Scheduled & Expired-Lease Publications",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [260, 440],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.TURSO_HTTP_URL || 'PLACEHOLDER_TURSO_HTTP_URL') + '/v2/pipeline' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Content-Type", "value": "application/json" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'PRAGMA foreign_keys = ON' } }, { type: 'execute', stmt: { sql: \"SELECT id, content_id, platform, status, remote_id, lease_until FROM publications WHERE (status = 'scheduled' AND remote_id IS NOT NULL) OR (status = 'submitting' AND lease_until <= ?) LIMIT 50\", args: [{ type: 'text', value: new Date().toISOString() }] } }, { type: 'close' }] }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": { "id": "PLACEHOLDER_TURSO_CREDENTIAL_ID", "name": "Turso HTTP Bearer Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000021",
+      "name": "Expand Reconcile Items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [520, 440],
+      "parameters": {
+        "jsCode": "const res = $json.results?.[1]?.response?.result;\nif (!res || !Array.isArray(res.rows) || res.rows.length === 0) return [];\nreturn res.rows.map((row) => {\n  const obj = {};\n  res.cols.forEach((col, i) => { obj[col.name] = row[i]?.type === 'null' ? null : row[i]?.value; });\n  return { json: obj };\n});"
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000022",
+      "name": "Has Remote ID?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [760, 440],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [{ "id": "has-rid", "leftValue": "={{ Boolean($json.remote_id) }}", "rightValue": true, "operator": { "type": "boolean", "operation": "equals" } }],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000023",
+      "name": "Mark Expired Lease Needs Review",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1020, 560],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.TURSO_HTTP_URL || 'PLACEHOLDER_TURSO_HTTP_URL') + '/v2/pipeline' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Content-Type", "value": "application/json" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'PRAGMA foreign_keys = ON' } }, { type: 'execute', stmt: { sql: \"UPDATE publications SET status = 'needs_review', lease_until = NULL, last_error = 'Submitting lease expired without remote_id; reconcile before retrying' WHERE id = ? AND status = 'submitting'\", args: [{ type: 'text', value: $json.id }] } }, { type: 'close' }] }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": { "id": "PLACEHOLDER_TURSO_CREDENTIAL_ID", "name": "Turso HTTP Bearer Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000024",
+      "name": "Metricool Get Post Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1020, 400],
+      "notes": "Verified Metricool endpoint GET /v2/scheduler/posts/{id}. Per-network status values: PENDING, PUBLISHING, PUBLISHED (with publicUrl), ERROR (with detailedStatus).",
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://app.metricool.com/api/v2/scheduler/posts/' + encodeURIComponent($json.remote_id) + '?blogId=' + encodeURIComponent($env.METRICOOL_BLOG_ID || 'PLACEHOLDER_METRICOOL_BLOG_ID') + '&userId=' + encodeURIComponent($env.METRICOOL_USER_ID || 'PLACEHOLDER_METRICOOL_USER_ID') }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": { "timeout": 15000 }
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "PLACEHOLDER_METRICOOL_CREDENTIAL_ID", "name": "Metricool API Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000025",
+      "name": "Map Metricool Provider Status",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1280, 400],
+      "notes": "PLACEHOLDER_VERIFY_METRICOOL_SWAGGER: Confirm providers array field path (data.providers vs providers) in GET /v2/scheduler/posts/{id}.",
+      "parameters": {
+        "jsCode": "const pub = $('Has Remote ID?').item.json;\nconst body = $json.data || $json;\nconst providers = Array.isArray(body.providers) ? body.providers : [];\nconst match = providers.find((p) => String(p.network || '').toLowerCase() === pub.platform) || providers[0] || {};\nconst rawStatus = String(match.status || body.status || '').toUpperCase();\n\nlet nextStatus = 'scheduled';\nlet publishedAt = null;\nlet lastError = null;\nif (rawStatus === 'PUBLISHED') {\n  nextStatus = 'published';\n  publishedAt = new Date().toISOString();\n} else if (rawStatus === 'ERROR') {\n  nextStatus = 'failed';\n  lastError = String(match.detailedStatus || 'Metricool reported ERROR');\n} else if (rawStatus !== 'PENDING' && rawStatus !== 'PUBLISHING') {\n  nextStatus = 'needs_review';\n  lastError = `Unexpected Metricool provider status: ${rawStatus || 'empty'}`;\n}\n\nreturn [{ json: { ...pub, nextStatus, publishedAt, lastError, publicUrl: match.publicUrl || null } }];"
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000026",
+      "name": "Update Reconciled Publication in Turso",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1540, 400],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.TURSO_HTTP_URL || 'PLACEHOLDER_TURSO_HTTP_URL') + '/v2/pipeline' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Content-Type", "value": "application/json" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'PRAGMA foreign_keys = ON' } }, { type: 'execute', stmt: { sql: 'UPDATE publications SET status = ?, published_at = COALESCE(published_at, ?), last_error = ? WHERE id = ?', args: [{ type: 'text', value: $json.nextStatus }, $json.publishedAt ? { type: 'text', value: $json.publishedAt } : { type: 'null' }, $json.lastError ? { type: 'text', value: $json.lastError } : { type: 'null' }, { type: 'text', value: $json.id }] } }, { type: 'close' }] }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": { "id": "PLACEHOLDER_TURSO_CREDENTIAL_ID", "name": "Turso HTTP Bearer Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000027",
+      "name": "Cancel Scheduled Post Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [0, 760],
+      "webhookId": "PLACEHOLDER_PUBLICATION_CANCEL_WEBHOOK_ID",
+      "notes": "Cancels a remote Metricool scheduled post and verifies deletion before marking cancelled. Refuses already published posts (manual handling required).",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "mealprepai/publication-cancel",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "PLACEHOLDER_INTERNAL_WEBHOOK_CREDENTIAL_ID", "name": "Internal Workflow Webhook Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000039",
+      "name": "Load Publication Before Cancel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [240, 760],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.TURSO_HTTP_URL || 'PLACEHOLDER_TURSO_HTTP_URL') + '/v2/pipeline' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Content-Type", "value": "application/json" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'PRAGMA foreign_keys = ON' } }, { type: 'execute', stmt: { sql: 'SELECT id, status, platform, remote_id FROM publications WHERE id = ?', args: [{ type: 'text', value: String($json.body?.publication_id || '') }] } }, { type: 'close' }] }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": { "id": "PLACEHOLDER_TURSO_CREDENTIAL_ID", "name": "Turso HTTP Bearer Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000040",
+      "name": "Can Cancel Scheduled Post?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 760],
+      "parameters": {
+        "jsCode": "const res = $json.results?.[1]?.response?.result;\nconst row = res?.rows?.[0];\nif (!row) return [{ json: { canCancel: false, reason: 'Publication not found' } }];\nconst pub = {};\nres.cols.forEach((c, i) => { pub[c.name] = row[i]?.type === 'null' ? null : row[i]?.value; });\nconst dryRun = ($env.DRY_RUN ?? 'true') !== 'false';\nif (pub.status === 'published') {\n  return [{ json: { ...pub, canCancel: false, reason: 'Already published; manual handling required.' } }];\n}\nif (pub.status !== 'scheduled' || !pub.remote_id) {\n  return [{ json: { ...pub, canCancel: false, reason: `Cannot cancel remote post in status \"${pub.status}\".` } }];\n}\nif (dryRun) {\n  return [{ json: { ...pub, canCancel: false, reason: 'DRY_RUN=true: Metricool DELETE blocked.' } }];\n}\nreturn [{ json: { ...pub, canCancel: true } }];"
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000041",
+      "name": "Cancel Allowed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [720, 760],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [{ "id": "can-cancel", "leftValue": "={{ $json.canCancel }}", "rightValue": true, "operator": { "type": "boolean", "operation": "equals" } }],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000028",
+      "name": "Metricool Delete Scheduled Post",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 720],
+      "notes": "Verified endpoint DELETE /v2/scheduler/posts/{id}. Only runs when status='scheduled' and DRY_RUN=false.",
+      "parameters": {
+        "method": "DELETE",
+        "url": "={{ 'https://app.metricool.com/api/v2/scheduler/posts/' + encodeURIComponent($json.remote_id) + '?blogId=' + encodeURIComponent($env.METRICOOL_BLOG_ID || 'PLACEHOLDER_METRICOOL_BLOG_ID') + '&userId=' + encodeURIComponent($env.METRICOOL_USER_ID || 'PLACEHOLDER_METRICOOL_USER_ID') }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": { "timeout": 15000 }
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "PLACEHOLDER_METRICOOL_CREDENTIAL_ID", "name": "Metricool API Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000042",
+      "name": "Verify Remote Cancellation (GET)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1200, 720],
+      "notes": "PLACEHOLDER_VERIFY_METRICOOL_SWAGGER: Verify whether deleted post returns HTTP 404 or a cancelled status field from GET /v2/scheduler/posts/{id}.",
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://app.metricool.com/api/v2/scheduler/posts/' + encodeURIComponent($('Can Cancel Scheduled Post?').first().json.remote_id) + '?blogId=' + encodeURIComponent($env.METRICOOL_BLOG_ID || 'PLACEHOLDER_METRICOOL_BLOG_ID') + '&userId=' + encodeURIComponent($env.METRICOOL_USER_ID || 'PLACEHOLDER_METRICOOL_USER_ID') }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 15000,
+          "response": { "response": { "fullResponse": true, "neverError": true } }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "PLACEHOLDER_METRICOOL_CREDENTIAL_ID", "name": "Metricool API Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000043",
+      "name": "Cancellation Confirmed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1440, 720],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [{ "id": "cancel-404", "leftValue": "={{ $json.statusCode === 404 || String($json.body?.status || '').toUpperCase() === 'CANCELLED' }}", "rightValue": true, "operator": { "type": "boolean", "operation": "equals" } }],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000029",
+      "name": "Mark Cancelled in Turso",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1680, 720],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.TURSO_HTTP_URL || 'PLACEHOLDER_TURSO_HTTP_URL') + '/v2/pipeline' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Content-Type", "value": "application/json" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'PRAGMA foreign_keys = ON' } }, { type: 'execute', stmt: { sql: \"UPDATE publications SET status = 'cancelled', lease_until = NULL WHERE id = ? AND status = 'scheduled'\", args: [{ type: 'text', value: String($('Can Cancel Scheduled Post?').first().json.id || '') }] } }, { type: 'close' }] }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": { "id": "PLACEHOLDER_TURSO_CREDENTIAL_ID", "name": "Turso HTTP Bearer Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000045",
+      "name": "Notify Slack Cancel Refused or Unverified",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1680, 860],
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Content-Type", "value": "application/json; charset=utf-8" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: (($env.DRY_RUN ?? 'true') !== 'false') ? ($env.SLACK_TEST_CHANNEL_ID || $env.SLACK_CHANNEL_ID || 'PLACEHOLDER_SLACK_TEST_CHANNEL_ID') : ($env.SLACK_CHANNEL_ID || 'PLACEHOLDER_SLACK_CHANNEL_ID'), text: 'Cancellation not completed for publication `' + ($('Can Cancel Scheduled Post?').first().json.id || 'unknown') + '`: ' + ($('Can Cancel Scheduled Post?').first().json.reason || ('Remote deletion could not be confirmed (HTTP ' + ($json.statusCode || 'unknown') + '); manual review required.')) }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": { "id": "PLACEHOLDER_SLACK_CREDENTIAL_ID", "name": "Slack Bot Bearer Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000030",
+      "name": "Daily 06:00 Analytics Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 1040],
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "cronExpression", "expression": "0 6 * * *" }]
+        }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000031",
+      "name": "Select Published Posts (Last 30 Days)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [260, 1040],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.TURSO_HTTP_URL || 'PLACEHOLDER_TURSO_HTTP_URL') + '/v2/pipeline' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Content-Type", "value": "application/json" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'PRAGMA foreign_keys = ON' } }, { type: 'execute', stmt: { sql: \"SELECT p.id, p.platform, p.remote_id, c.format, p.published_at FROM publications p JOIN content c ON c.id = p.content_id WHERE p.status = 'published' AND p.published_at >= datetime('now', '-30 days')\" } }, { type: 'close' }] }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": { "id": "PLACEHOLDER_TURSO_CREDENTIAL_ID", "name": "Turso HTTP Bearer Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000044",
+      "name": "Build Per-Platform Analytics Endpoints",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 1040],
+      "parameters": {
+        "jsCode": "const res = $json.results?.[1]?.response?.result;\nif (!res || !Array.isArray(res.rows) || res.rows.length === 0) return [];\nconst pubs = res.rows.map((row) => {\n  const obj = {};\n  res.cols.forEach((c, i) => { obj[c.name] = row[i]?.type === 'null' ? null : row[i]?.value; });\n  return obj;\n});\nconst from = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 19);\nconst to = new Date().toISOString().slice(0, 19);\nconst combos = [\n  { key: 'facebook:graphic', path: '/v2/analytics/posts/facebook' },\n  { key: 'facebook:video', path: '/v2/analytics/reels/facebook' },\n  { key: 'instagram:graphic', path: '/v2/analytics/posts/instagram' },\n  { key: 'instagram:video', path: '/v2/analytics/reels/instagram' },\n];\nreturn combos.map((combo) => ({\n  json: {\n    ...combo,\n    from,\n    to,\n    pubs: pubs.filter((p) => `${p.platform}:${p.format}` === combo.key),\n  },\n})).filter((c) => c.json.pubs.length > 0);"
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000032",
+      "name": "Metricool Fetch Analytics (Placeholder Mapping)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [760, 1040],
+      "notes": "PLACEHOLDER_VERIFY_METRICOOL_SWAGGER: Confirm exact query params (from/to/timezone) and post-ID correlation fields for /v2/analytics/{posts,reels}/{facebook,instagram} against your Metricool account Swagger.",
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://app.metricool.com/api' + $json.path + '?blogId=' + encodeURIComponent($env.METRICOOL_BLOG_ID || 'PLACEHOLDER_METRICOOL_BLOG_ID') + '&userId=' + encodeURIComponent($env.METRICOOL_USER_ID || 'PLACEHOLDER_METRICOOL_USER_ID') + '&from=' + encodeURIComponent($json.from) + '&to=' + encodeURIComponent($json.to) + '&timezone=' + encodeURIComponent($env.BRAND_TIMEZONE || 'America/Chicago') }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": { "timeout": 20000 }
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "PLACEHOLDER_METRICOOL_CREDENTIAL_ID", "name": "Metricool API Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000033",
+      "name": "Normalize Analytics (Nulls Stay Null)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1020, 1040],
+      "notes": "Preserves null for any unavailable metric; never coerces missing values to 0. Update match key once Metricool Swagger response schema is verified.",
+      "parameters": {
+        "jsCode": "function nullableMetric(v) {\n  if (v === null || v === undefined || v === '') return null;\n  const n = Number(v);\n  return Number.isFinite(n) ? n : null;\n}\n\nconst inputs = $input.all();\nconst groups = $('Build Per-Platform Analytics Endpoints').all();\nconst capturedAt = new Date().toISOString();\nconst out = [];\n\ninputs.forEach((respItem, idx) => {\n  const pubs = groups[idx]?.json?.pubs || [];\n  const body = respItem.json;\n  const remotePosts = Array.isArray(body.data) ? body.data : (Array.isArray(body) ? body : []);\n  for (const pub of pubs) {\n    const found = remotePosts.find((r) => String(r.id ?? r.postId ?? '') === String(pub.remote_id ?? ''));\n    if (!found) continue;\n    const metrics = {\n      reach: nullableMetric(found.reach ?? found.impressionsunique),\n      views: nullableMetric(found.views ?? found.impressions ?? found.videoviews),\n      reactions: nullableMetric(found.reactions ?? found.likes),\n      comments: nullableMetric(found.comments),\n      shares: nullableMetric(found.shares),\n      clicks: nullableMetric(found.clicks),\n      saves: nullableMetric(found.saves ?? found.saved),\n    };\n    out.push({ json: { publicationId: pub.id, capturedAt, metricsJson: JSON.stringify(metrics) } });\n  }\n});\nreturn out;"
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000034",
+      "name": "Store Analytics Snapshot in Turso",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1280, 1040],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.TURSO_HTTP_URL || 'PLACEHOLDER_TURSO_HTTP_URL') + '/v2/pipeline' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Content-Type", "value": "application/json" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'PRAGMA foreign_keys = ON' } }, { type: 'execute', stmt: { sql: 'INSERT OR REPLACE INTO analytics (publication_id, captured_at, metrics_json) VALUES (?, ?, ?)', args: [{ type: 'text', value: $json.publicationId }, { type: 'text', value: $json.capturedAt }, { type: 'text', value: $json.metricsJson }] } }, { type: 'close' }] }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": { "id": "PLACEHOLDER_TURSO_CREDENTIAL_ID", "name": "Turso HTTP Bearer Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000035",
+      "name": "Weekly Monday 08:00 Report Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 1340],
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "cronExpression", "expression": "0 8 * * 1" }]
+        }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000036",
+      "name": "Turso Query Weekly Report Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [260, 1340],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.TURSO_HTTP_URL || 'PLACEHOLDER_TURSO_HTTP_URL') + '/v2/pipeline' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Content-Type", "value": "application/json" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'PRAGMA foreign_keys = ON' } }, { type: 'execute', stmt: { sql: \"SELECT p.id, p.platform, p.remote_id, p.published_at, c.slot, c.format, c.media_url, a.metrics_json FROM publications p JOIN content c ON c.id = p.content_id LEFT JOIN analytics a ON a.publication_id = p.id AND a.captured_at = (SELECT MAX(captured_at) FROM analytics a2 WHERE a2.publication_id = p.id) WHERE p.status = 'published' AND p.published_at >= datetime('now', '-7 days')\" } }, { type: 'execute', stmt: { sql: \"SELECT id, platform, status, last_error FROM publications WHERE status IN ('failed', 'needs_review')\" } }, { type: 'execute', stmt: { sql: \"SELECT id, week_key, slot, version, format, scheduled_at FROM content WHERE status = 'pending_approval' ORDER BY scheduled_at ASC\" } }, { type: 'close' }] }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": { "id": "PLACEHOLDER_TURSO_CREDENTIAL_ID", "name": "Turso HTTP Bearer Auth" }
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000037",
+      "name": "Format Weekly Monday Slack Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [520, 1340],
+      "parameters": {
+        "jsCode": "function parseRows(execResult) {\n  const res = execResult?.response?.result;\n  if (!res || !Array.isArray(res.rows)) return [];\n  return res.rows.map((row) => {\n    const obj = {};\n    res.cols.forEach((c, i) => { obj[c.name] = row[i]?.type === 'null' ? null : row[i]?.value; });\n    return obj;\n  });\n}\n\nconst fmt = (v) => (v === null || v === undefined ? 'N/A' : String(v));\nconst dryRun = ($env.DRY_RUN ?? 'true') !== 'false';\nconst channel = dryRun\n  ? ($env.SLACK_TEST_CHANNEL_ID || $env.SLACK_CHANNEL_ID || 'PLACEHOLDER_SLACK_TEST_CHANNEL_ID')\n  : ($env.SLACK_CHANNEL_ID || 'PLACEHOLDER_SLACK_CHANNEL_ID');\n\nconst published = parseRows($json.results?.[1]).map((r) => {\n  let m = {};\n  try { m = r.metrics_json ? JSON.parse(r.metrics_json) : {}; } catch {}\n  return { ...r, metrics: m, score: (m.reach ?? m.views ?? 0) + (m.reactions ?? 0) * 3 + (m.comments ?? 0) * 5 + (m.shares ?? 0) * 5 };\n});\nconst failures = parseRows($json.results?.[2]);\nconst pending = parseRows($json.results?.[3]);\nconst topPosts = [...published].sort((a, b) => b.score - a.score).slice(0, 3);\n\nconst lines = [\n  `${dryRun ? '[DRY RUN] ' : ''}*MealPrepAI Weekly Social Report*`,\n  `*Published (last 7d):* ${published.length} | *Failures/Needs Review:* ${failures.length} | *Pending Approvals:* ${pending.length}`,\n  '',\n  '*Top Posts:*',\n  ...(topPosts.length ? topPosts.map((p) => `- Slot ${p.slot} (${p.platform} ${p.format}) | reach: ${fmt(p.metrics.reach)}, views: ${fmt(p.metrics.views)}, reactions: ${fmt(p.metrics.reactions)}, comments: ${fmt(p.metrics.comments)}, shares: ${fmt(p.metrics.shares)}, clicks: ${fmt(p.metrics.clicks)} | <${p.media_url}|asset>`) : ['- None published in the last 7 days.']),\n  '',\n  '*Pending Approvals:*',\n  ...(pending.length ? pending.map((c) => `- ${c.week_key} Slot ${c.slot} v${c.version} (${c.format}) scheduled ${c.scheduled_at}`) : ['- None.']),\n  '',\n  '*Failures / Needs Review:*',\n  ...(failures.length ? failures.map((f) => `- \\`${f.id}\\` (${f.platform}, ${f.status}): ${f.last_error || 'unknown error'}`) : ['- None.']),\n];\n\nreturn [{ json: { slackBody: { channel, text: lines.join('\\n') } } }];"
+      }
+    },
+    {
+      "id": "w3000001-0000-4000-8000-000000000038",
+      "name": "Post Weekly Report to Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [780, 1340],
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Content-Type", "value": "application/json; charset=utf-8" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.slackBody) }}",
+        "options": { "timeout": 10000 }
+      },
+      "credentials": {
+        "httpBearerAuth": { "id": "PLACEHOLDER_SLACK_CREDENTIAL_ID", "name": "Slack Bot Bearer Auth" }
+      }
+    }
+  ],
+  "connections": {
+    "Every 15 Minutes Schedule": {
+      "main": [[
+        { "node": "Select Approved Queued Publications", "type": "main", "index": 0 },
+        { "node": "Select Scheduled & Expired-Lease Publications", "type": "main", "index": 0 }
+      ]]
+    },
+    "Select Approved Queued Publications": {
+      "main": [[{ "node": "Expand Queued Publications", "type": "main", "index": 0 }]]
+    },
+    "Expand Queued Publications": {
+      "main": [[{ "node": "Loop Queued Publications", "type": "main", "index": 0 }]]
+    },
+    "Loop Queued Publications": {
+      "main": [
+        [],
+        [{ "node": "Atomic Claim Publication with Lease", "type": "main", "index": 0 }]
+      ]
+    },
+    "Atomic Claim Publication with Lease": {
+      "main": [[{ "node": "Claim Won?", "type": "main", "index": 0 }]]
+    },
+    "Claim Won?": {
+      "main": [
+        [{ "node": "Validate Approval Hash & Build Metricool Payload", "type": "main", "index": 0 }],
+        [{ "node": "Loop Queued Publications", "type": "main", "index": 0 }]
+      ]
+    },
+    "Validate Approval Hash & Build Metricool Payload": {
+      "main": [[{ "node": "Pre-Publish Valid?", "type": "main", "index": 0 }]]
+    },
+    "Pre-Publish Valid?": {
+      "main": [
+        [{ "node": "Dry-Run Mode Enabled?", "type": "main", "index": 0 }],
+        [{ "node": "Mark Publication Failed in Turso", "type": "main", "index": 0 }]
+      ]
+    },
+    "Dry-Run Mode Enabled?": {
+      "main": [
+        [{ "node": "Release Lease (Dry-Run)", "type": "main", "index": 0 }],
+        [{ "node": "Metricool Schedule Post", "type": "main", "index": 0 }]
+      ]
+    },
+    "Release Lease (Dry-Run)": {
+      "main": [[{ "node": "Notify Slack Dry-Run Skip", "type": "main", "index": 0 }]]
+    },
+    "Notify Slack Dry-Run Skip": {
+      "main": [[{ "node": "Loop Queued Publications", "type": "main", "index": 0 }]]
+    },
+    "Metricool Schedule Post": {
+      "main": [[{ "node": "Classify Metricool Submit Outcome", "type": "main", "index": 0 }]]
+    },
+    "Classify Metricool Submit Outcome": {
+      "main": [[{ "node": "Switch Submit Outcome", "type": "main", "index": 0 }]]
+    },
+    "Switch Submit Outcome": {
+      "main": [
+        [{ "node": "Save Scheduled & Remote ID in Turso", "type": "main", "index": 0 }],
+        [{ "node": "Requeue Publication (429/5xx Backoff)", "type": "main", "index": 0 }],
+        [{ "node": "Mark Needs Review & Alert Slack", "type": "main", "index": 0 }],
+        [{ "node": "Mark Publication Failed in Turso", "type": "main", "index": 0 }]
+      ]
+    },
+    "Save Scheduled & Remote ID in Turso": {
+      "main": [[{ "node": "Loop Queued Publications", "type": "main", "index": 0 }]]
+    },
+    "Requeue Publication (429/5xx Backoff)": {
+      "main": [[{ "node": "Loop Queued Publications", "type": "main", "index": 0 }]]
+    },
+    "Mark Needs Review & Alert Slack": {
+      "main": [[{ "node": "Post Publish Intervention Alert to Slack", "type": "main", "index": 0 }]]
+    },
+    "Mark Publication Failed in Turso": {
+      "main": [[{ "node": "Post Publish Intervention Alert to Slack", "type": "main", "index": 0 }]]
+    },
+    "Post Publish Intervention Alert to Slack": {
+      "main": [[{ "node": "Loop Queued Publications", "type": "main", "index": 0 }]]
+    },
+    "Select Scheduled & Expired-Lease Publications": {
+      "main": [[{ "node": "Expand Reconcile Items", "type": "main", "index": 0 }]]
+    },
+    "Expand Reconcile Items": {
+      "main": [[{ "node": "Has Remote ID?", "type": "main", "index": 0 }]]
+    },
+    "Has Remote ID?": {
+      "main": [
+        [{ "node": "Metricool Get Post Status", "type": "main", "index": 0 }],
+        [{ "node": "Mark Expired Lease Needs Review", "type": "main", "index": 0 }]
+      ]
+    },
+    "Metricool Get Post Status": {
+      "main": [[{ "node": "Map Metricool Provider Status", "type": "main", "index": 0 }]]
+    },
+    "Map Metricool Provider Status": {
+      "main": [[{ "node": "Update Reconciled Publication in Turso", "type": "main", "index": 0 }]]
+    },
+    "Cancel Scheduled Post Webhook": {
+      "main": [[{ "node": "Load Publication Before Cancel", "type": "main", "index": 0 }]]
+    },
+    "Load Publication Before Cancel": {
+      "main": [[{ "node": "Can Cancel Scheduled Post?", "type": "main", "index": 0 }]]
+    },
+    "Can Cancel Scheduled Post?": {
+      "main": [[{ "node": "Cancel Allowed?", "type": "main", "index": 0 }]]
+    },
+    "Cancel Allowed?": {
+      "main": [
+        [{ "node": "Metricool Delete Scheduled Post", "type": "main", "index": 0 }],
+        [{ "node": "Notify Slack Cancel Refused or Unverified", "type": "main", "index": 0 }]
+      ]
+    },
+    "Metricool Delete Scheduled Post": {
+      "main": [[{ "node": "Verify Remote Cancellation (GET)", "type": "main", "index": 0 }]]
+    },
+    "Verify Remote Cancellation (GET)": {
+      "main": [[{ "node": "Cancellation Confirmed?", "type": "main", "index": 0 }]]
+    },
+    "Cancellation Confirmed?": {
+      "main": [
+        [{ "node": "Mark Cancelled in Turso", "type": "main", "index": 0 }],
+        [{ "node": "Notify Slack Cancel Refused or Unverified", "type": "main", "index": 0 }]
+      ]
+    },
+    "Daily 06:00 Analytics Schedule": {
+      "main": [[{ "node": "Select Published Posts (Last 30 Days)", "type": "main", "index": 0 }]]
+    },
+    "Select Published Posts (Last 30 Days)": {
+      "main": [[{ "node": "Build Per-Platform Analytics Endpoints", "type": "main", "index": 0 }]]
+    },
+    "Build Per-Platform Analytics Endpoints": {
+      "main": [[{ "node": "Metricool Fetch Analytics (Placeholder Mapping)", "type": "main", "index": 0 }]]
+    },
+    "Metricool Fetch Analytics (Placeholder Mapping)": {
+      "main": [[{ "node": "Normalize Analytics (Nulls Stay Null)", "type": "main", "index": 0 }]]
+    },
+    "Normalize Analytics (Nulls Stay Null)": {
+      "main": [[{ "node": "Store Analytics Snapshot in Turso", "type": "main", "index": 0 }]]
+    },
+    "Weekly Monday 08:00 Report Schedule": {
+      "main": [[{ "node": "Turso Query Weekly Report Data", "type": "main", "index": 0 }]]
+    },
+    "Turso Query Weekly Report Data": {
+      "main": [[{ "node": "Format Weekly Monday Slack Report", "type": "main", "index": 0 }]]
+    },
+    "Format Weekly Monday Slack Report": {
+      "main": [[{ "node": "Post Weekly Report to Slack", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Chicago",
+    "errorWorkflow": "PLACEHOLDER_ERROR_WORKFLOW_ID"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    { "name": "mealprepai" },
+    { "name": "workflow-3" }
+  ]
+}
