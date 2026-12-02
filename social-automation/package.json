@@ -1,0 +1,13 @@
+{
+  "name": "mealprepai-social-automation",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "MealPrepAI n8n social media automation workflows, Turso/libSQL migrations, and unit tests.",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
