@@ -368,7 +368,7 @@ export function HolidaySite({
       </header>
       <main className="relative z-10 mx-auto flex max-w-5xl flex-col gap-8 px-5 pb-24">
         <div className="text-center">
-          <p className="text-xs font-semibold tracking-[0.28em] text-[#1b3a6b]">A @TIGEATS SPECIAL</p>
+          <p className="text-xs font-semibold tracking-[0.28em] text-[#1b3a6b]">A TIGEATS SPECIAL</p>
           <h1 className="mt-2 font-serif text-5xl font-semibold tracking-wide text-[#1b2a4a] sm:text-6xl">HOLIDAY MENU</h1>
         </div>
         <div className="flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label="Holiday menu sections">
