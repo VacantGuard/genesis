@@ -1,4 +1,5 @@
 import { getDb } from "./db.ts";
+import { withoutHolidaySnow } from "./format.ts";
 import { clearMealPhoto, ensureMealPhotos, mealPhotoUrl } from "./meal-photo.ts";
 import type { MenuCategory, MenuItem, PublicCategory } from "./types.ts";
 
@@ -78,8 +79,8 @@ export function getPublicMenu(businessId: number): PublicCategory[] {
       .filter((item) => item.categoryId === category.id)
       .map((item) => ({
         id: item.id,
-        name: item.name,
-        description: item.description,
+        name: withoutHolidaySnow(item.name),
+        description: withoutHolidaySnow(item.description),
         priceCents: item.priceCents,
         available: item.available,
         calories: item.calories,

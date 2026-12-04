@@ -1,3 +1,9 @@
+/** Drop the holiday snowflake from weekly menu, about, and checkout copy. */
+export function withoutHolidaySnow(text: string) {
+  if (!text.includes("\u2744")) return text;
+  return text.replace(/[ \t]*\u2744\ufe0f?/g, "").replace(/[ \t]{2,}/g, " ").trim();
+}
+
 export function formatMoney(cents: number) {
   return new Intl.NumberFormat("en-US", {
     style: "currency",

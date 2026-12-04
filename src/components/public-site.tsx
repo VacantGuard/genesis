@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { checkoutUnitCents } from "@/lib/checkout-price";
 import type { DeliveryChoice } from "@/lib/delivery-dates";
-import { formatMoney, formatWhen } from "@/lib/format";
+import { formatMoney, formatWhen, withoutHolidaySnow } from "@/lib/format";
 import type { CheckoutDetails } from "@/lib/customer-auth";
 import type { PublicReview } from "@/lib/reviews";
 import type { BusinessProfile, PublicCategory, PublicMenuItem } from "@/lib/types";
@@ -811,7 +811,9 @@ export function PublicSite({
           <div className="mx-auto max-w-3xl px-6 py-16 text-center">
             <h2 className="font-serif text-4xl tracking-tight text-[#496252]">About</h2>
             <CoralUnderline />
-            <div className="mt-6 text-sm leading-7 whitespace-pre-wrap text-[#5d7568]">{profile.about}</div>
+            <div className="mt-6 text-sm leading-7 whitespace-pre-wrap text-[#5d7568]">
+              {withoutHolidaySnow(profile.about)}
+            </div>
           </div>
         </section>
 
@@ -915,7 +917,7 @@ export function PublicSite({
                   {confirmation.items.map((item, index) => (
                     <li key={`${item.name}-${index}`} className="flex justify-between gap-3">
                       <span>
-                        {item.quantity} × {item.name}
+                        {item.quantity} × {withoutHolidaySnow(item.name)}
                         {item.note ? <span className="block text-[#5d7568]">{item.note}</span> : null}
                       </span>
                       <span>{formatMoney(item.unitPriceCents * item.quantity)}</span>

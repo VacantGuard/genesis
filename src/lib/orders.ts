@@ -1,4 +1,5 @@
 import { checkoutUnitCents } from "./checkout-price.ts";
+import { withoutHolidaySnow } from "./format.ts";
 import { ensureHolidayMenu, priceHolidayLines } from "./holiday-menu.ts";
 import {
   deliveryLocateUrl,
@@ -97,7 +98,7 @@ export function priceOrderLines(businessId: number, lines: NewOrderInput["lines"
       throw new OrderError("Something in the cart is no longer available. Refresh the menu.");
     }
     priced.push({
-      name: item.name,
+      name: withoutHolidaySnow(item.name),
       quantity: line.quantity,
       unitPriceCents: 0,
       note: cleanLineNote(line.note),
