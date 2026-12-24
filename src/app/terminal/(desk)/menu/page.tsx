@@ -10,11 +10,12 @@ import {
   deleteMenuItemAction,
   saveMenuWeekAction,
   setAvailabilityAction,
+  addCustomDeliveryDateAction,
   skipDeliveryDateAction,
   updateMenuItemAction,
 } from "@/lib/actions";
 import { getMenuWeekNote } from "@/lib/businesses";
-import { skippedDeliveryDates, staffDeliveryDates } from "@/lib/delivery-dates";
+import { extraDeliveryDates, skippedDeliveryDates, staffDeliveryDates } from "@/lib/delivery-dates";
 import { currentBusiness } from "@/lib/current-business";
 import { formatMoney } from "@/lib/format";
 import { mealPhotoUrl } from "@/lib/meal-photo";
@@ -30,7 +31,7 @@ export default async function MenuPage({
   const items = listMenuItems(business.id);
   const weekNote = getMenuWeekNote(business.id);
   const skipped = skippedDeliveryDates(business.id);
-  const deliveryDates = staffDeliveryDates();
+  const deliveryDates = staffDeliveryDates(new Date(), extraDeliveryDates(business.id));
 
   return (
     <>
@@ -66,8 +67,9 @@ export default async function MenuPage({
         <div>
           <h2 className="font-medium">Delivery days</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Skip one Monday or Thursday. That date leaves checkout. Put it back when the kitchen can deliver.
-            Orders already placed for that day stay on the desk.
+            Skip a delivery day. That date leaves checkout. Put it back when the kitchen can deliver.
+            Orders already placed for that day stay on the desk. Monday and Thursday stay the usual days.
+            Add another day when the kitchen needs one.
           </p>
         </div>
         <ul className="grid gap-2">
@@ -90,6 +92,15 @@ export default async function MenuPage({
             );
           })}
         </ul>
+        <form action={addCustomDeliveryDateAction} className="flex flex-wrap items-end gap-2">
+          <label className="grid gap-1.5 text-sm">
+            <span className="font-medium">Add a delivery day</span>
+            <Input name="date" type="date" required className="h-10 bg-background" />
+          </label>
+          <Button type="submit" variant="outline">
+            Add day
+          </Button>
+        </form>
       </section>
 
       {items.length === 0 ? (

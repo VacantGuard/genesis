@@ -14,7 +14,13 @@ import { deskIsOpen, GO_LIVE_MESSAGE } from "@/lib/go-live";
 import { publishMenuUpdate } from "@/lib/agent";
 import { menuLink, setMenuWeekNote, updateBusinessProfile, type BusinessRecord } from "@/lib/businesses";
 import { currentBusiness } from "@/lib/current-business";
-import { formatDeliveryDate, setDeliveryDateSkipped, staffDeliveryDates } from "@/lib/delivery-dates";
+import {
+  addCustomDeliveryDate,
+  extraDeliveryDates,
+  formatDeliveryDate,
+  setDeliveryDateSkipped,
+  staffDeliveryDates,
+} from "@/lib/delivery-dates";
 import {
   deleteCompany,
   deleteCustomer,
@@ -168,7 +174,7 @@ export async function skipDeliveryDateAction(formData: FormData) {
   const business = await deskBusiness();
   const date = field(formData, "date");
   const restore = field(formData, "restore") === "1";
-  if (!staffDeliveryDates().some((choice) => choice.date === date)) {
+  if (!staffDeliveryDates(new Date(), extraDeliveryDates(business.id)).some((choice) => choice.date === date)) {
     bounce("/terminal/menu", "That delivery day can no longer be changed.");
   }
   setDeliveryDateSkipped(business.id, date, !restore);
@@ -177,6 +183,14 @@ export async function skipDeliveryDateAction(formData: FormData) {
     "/terminal/menu",
     restore ? `${label} is back on checkout.` : `${label} is skipped. Customers cannot choose it.`,
   );
+}
+
+export async function addCustomDeliveryDateAction(formData: FormData) {
+  const business = await deskBusiness();
+  const date = field(formData, "date");
+  const error = addCustomDeliveryDate(business.id, date);
+  if (error) bounce("/terminal/menu", error);
+  await saved("/terminal/menu", `${formatDeliveryDate(date)} is a delivery day.`);
 }
 
 async function mealPhoto(formData: FormData) {

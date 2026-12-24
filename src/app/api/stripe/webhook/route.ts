@@ -3,6 +3,7 @@ import { OrderError } from "@/lib/db";
 import { readDeliveryAddress } from "@/lib/delivery";
 import {
   deliveryDateError,
+  extraDeliveryDates,
   holidayDeliveryDateError,
   normalizeHolidayDeliveryDate,
   skippedDeliveryDates,
@@ -66,7 +67,7 @@ export async function POST(request: Request) {
       : paid.metadata.deliveryDate || "";
     const dateError = holidayOnly
       ? holidayDeliveryDateError(deliveryDate)
-      : deliveryDateError(deliveryDate, new Date(), skippedDeliveryDates(businessId));
+      : deliveryDateError(deliveryDate, new Date(), skippedDeliveryDates(businessId), extraDeliveryDates(businessId));
     if (dateError) {
       return NextResponse.json({ received: true });
     }

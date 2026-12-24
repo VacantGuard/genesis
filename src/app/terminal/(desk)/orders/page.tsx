@@ -5,8 +5,9 @@ import { currentBusiness } from "@/lib/current-business";
 import {
   deliveryChoices,
   displayDeliveryDate,
+  extraDeliveryDates,
   formatDeliveryDate,
-  isDeliveryWeekday,
+  isWeeklyDeliveryDate,
   skippedDeliveryDates,
   staffDeliveryDates,
 } from "@/lib/delivery-dates";
@@ -18,15 +19,16 @@ function deliveryDayChoices(
   orders: { deliveryDate: string }[],
   selectedDay: string,
   skipped: ReadonlySet<string>,
+  extra: ReadonlySet<string>,
   now: Date,
 ) {
   const dates = new Set<string>();
   if (selectedDay) dates.add(selectedDay);
   for (const order of orders) {
-    if (isDeliveryWeekday(order.deliveryDate)) dates.add(order.deliveryDate);
+    if (isWeeklyDeliveryDate(order.deliveryDate, extra)) dates.add(order.deliveryDate);
   }
-  for (const choice of deliveryChoices(now)) dates.add(choice.date);
-  const manageable = new Set(staffDeliveryDates(now).map((choice) => choice.date));
+  for (const choice of deliveryChoices(now, skipped, extra)) dates.add(choice.date);
+  const manageable = new Set(staffDeliveryDates(now, extra).map((choice) => choice.date));
   for (const date of skipped) {
     if (manageable.has(date)) dates.add(date);
   }
@@ -41,8 +43,9 @@ export default async function OrdersPage({
   const query = await searchParams;
   const business = await currentBusiness();
   const orders = listOrders(business.id);
-  const selectedDay = query.day && isDeliveryWeekday(query.day) ? query.day : "";
-  const dayOptions = deliveryDayChoices(orders, selectedDay, skippedDeliveryDates(business.id), new Date());
+  const extra = extraDeliveryDates(business.id);
+  const selectedDay = query.day && isWeeklyDeliveryDate(query.day, extra) ? query.day : "";
+  const dayOptions = deliveryDayChoices(orders, selectedDay, skippedDeliveryDates(business.id), extra, new Date());
   const visible = selectedDay ? orders.filter((order) => order.deliveryDate === selectedDay) : orders;
   const drivers = listDrivers(business.id);
   const start = routeStartAddress(business.id);

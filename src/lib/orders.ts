@@ -9,6 +9,7 @@ import {
   deliveryDateError,
   holidayDeliveryDateError,
   normalizeHolidayDeliveryDate,
+  extraDeliveryDates,
   skippedDeliveryDates,
 } from "./delivery-dates.ts";
 import { upsertCustomerDeliveryFromOrder } from "./directory.ts";
@@ -216,6 +217,7 @@ function nextOrderNumber(db: ReturnType<typeof getDb>) {
 export function placeOrder(businessId: number, input: NewOrderInput) {
   const db = getDb();
   if ((input.holidayLines?.length ?? 0) > 0) ensureHolidayMenu();
+  else extraDeliveryDates(businessId);
   const run = db.transaction(() => {
     const orderColumns = db.prepare("PRAGMA table_info(orders)").all() as { name: string }[];
     if (!orderColumns.some((column) => column.name === "sms_opt_in")) {
@@ -240,7 +242,7 @@ export function placeOrder(businessId: number, input: NewOrderInput) {
       : (input.deliveryDate ?? "");
     const dateError = holidayOnly
       ? holidayDeliveryDateError(deliveryDate)
-      : deliveryDateError(deliveryDate, new Date(), skippedDeliveryDates(businessId));
+      : deliveryDateError(deliveryDate, new Date(), skippedDeliveryDates(businessId), extraDeliveryDates(businessId));
     if (dateError) throw new OrderError(dateError);
     const delivery = input.delivery ?? {
       line1: "",

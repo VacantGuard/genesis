@@ -4,6 +4,7 @@ import { OrderError } from "@/lib/db";
 import { readDeliveryAddress, validateDeliveryAddress } from "@/lib/delivery";
 import {
   deliveryDateError,
+  extraDeliveryDates,
   holidayDeliveryDateError,
   normalizeHolidayDeliveryDate,
   skippedDeliveryDates,
@@ -81,7 +82,7 @@ export async function POST(request: Request) {
     if (deliveryError) return NextResponse.json({ error: deliveryError }, { status: 400 });
     const dateError = holidayOnly
       ? holidayDeliveryDateError(deliveryDate)
-      : deliveryDateError(deliveryDate, new Date(), skippedDeliveryDates(business.id));
+      : deliveryDateError(deliveryDate, new Date(), skippedDeliveryDates(business.id), extraDeliveryDates(business.id));
     if (dateError) return NextResponse.json({ error: dateError }, { status: 400 });
   }
 

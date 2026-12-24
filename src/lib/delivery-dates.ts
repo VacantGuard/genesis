@@ -3,41 +3,64 @@ import { localStamp } from "./menu-schedule.ts";
 
 export const DELIVERY_TIMEZONE = "America/Chicago";
 
-export type DeliveryWeekday = "Monday" | "Thursday";
-
 export type DeliveryChoice = {
   date: string;
-  weekday: DeliveryWeekday;
+  weekday: string;
   label: string;
   deadlineLabel: string;
 };
 
-const WEEKDAY: Record<DeliveryWeekday, number> = { Monday: 1, Thursday: 4 };
+const WEEKDAY = { Monday: 1, Thursday: 4 } as const;
 
-export function deliveryChoices(now = new Date(), skipped: ReadonlySet<string> = new Set()): DeliveryChoice[] {
+function weekdayName(isoDate: string) {
+  const [year, month, day] = isoDate.split("-").map(Number);
+  return new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "long" }).format(
+    new Date(Date.UTC(year, month - 1, day, 12)),
+  );
+}
+
+function choiceFor(date: string): DeliveryChoice {
+  return {
+    date,
+    weekday: weekdayName(date),
+    label: formatDeliveryDate(date),
+    deadlineLabel: `${formatDeliveryDate(addCalendarDays(date, -1))} at noon`,
+  };
+}
+
+function stillOpen(date: string, now: Date, skipped: ReadonlySet<string>) {
+  return !skipped.has(date) && now.getTime() <= deadlineInstant(date).getTime();
+}
+
+export function deliveryChoices(
+  now = new Date(),
+  skipped: ReadonlySet<string> = new Set(),
+  extra: ReadonlySet<string> = new Set(),
+): DeliveryChoice[] {
   const today = localStamp(now, DELIVERY_TIMEZONE).date;
   const choices: DeliveryChoice[] = [];
   for (const weekday of ["Monday", "Thursday"] as const) {
     for (let offset = 0; offset < 21; offset += 1) {
       const date = addCalendarDays(today, offset);
       if (weekdayIndex(date) !== WEEKDAY[weekday]) continue;
-      if (skipped.has(date)) continue;
-      if (now.getTime() > deadlineInstant(date).getTime()) continue;
-      choices.push({
-        date,
-        weekday,
-        label: formatDeliveryDate(date),
-        deadlineLabel: `${formatDeliveryDate(addCalendarDays(date, -1))} at noon`,
-      });
+      if (!stillOpen(date, now, skipped)) continue;
+      choices.push(choiceFor(date));
       break;
     }
+  }
+  for (const date of extra) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    if (isDeliveryWeekday(date)) continue;
+    if (!stillOpen(date, now, skipped)) continue;
+    if (choices.some((choice) => choice.date === date)) continue;
+    choices.push(choiceFor(date));
   }
   return choices.sort((a, b) => a.date.localeCompare(b.date));
 }
 
-export function staffDeliveryDates(now = new Date()) {
+export function staffDeliveryDates(now = new Date(), extra: ReadonlySet<string> = new Set()) {
   const today = localStamp(now, DELIVERY_TIMEZONE).date;
-  const dates: { date: string; weekday: DeliveryWeekday; label: string }[] = [];
+  const dates: { date: string; weekday: string; label: string }[] = [];
   for (const weekday of ["Monday", "Thursday"] as const) {
     let found = 0;
     for (let offset = 0; offset < 42 && found < 3; offset += 1) {
@@ -48,6 +71,12 @@ export function staffDeliveryDates(now = new Date()) {
       found += 1;
     }
   }
+  for (const date of extra) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isDeliveryWeekday(date)) continue;
+    if (now.getTime() > deadlineInstant(date).getTime()) continue;
+    if (dates.some((choice) => choice.date === date)) continue;
+    dates.push({ date, weekday: weekdayName(date), label: formatDeliveryDate(date) });
+  }
   return dates.sort((a, b) => a.date.localeCompare(b.date));
 }
 
@@ -55,6 +84,10 @@ export function isDeliveryWeekday(isoDate: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return false;
   const day = weekdayIndex(isoDate);
   return day === WEEKDAY.Monday || day === WEEKDAY.Thursday;
+}
+
+export function isWeeklyDeliveryDate(isoDate: string, extra: ReadonlySet<string> = new Set()) {
+  return isDeliveryWeekday(isoDate) || extra.has(isoDate);
 }
 
 export function formatDeliveryDate(isoDate: string) {
@@ -82,16 +115,26 @@ export function holidayDeliveryDateError(date: string) {
   return null;
 }
 
-export function openDeliveryChoice(date: string, now = new Date(), skipped: ReadonlySet<string> = new Set()) {
+export function openDeliveryChoice(
+  date: string,
+  now = new Date(),
+  skipped: ReadonlySet<string> = new Set(),
+  extra: ReadonlySet<string> = new Set(),
+) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
-  return deliveryChoices(now, skipped).find((choice) => choice.date === date) ?? null;
+  return deliveryChoices(now, skipped, extra).find((choice) => choice.date === date) ?? null;
 }
 
-export function deliveryDateError(date: string, now = new Date(), skipped: ReadonlySet<string> = new Set()) {
+export function deliveryDateError(
+  date: string,
+  now = new Date(),
+  skipped: ReadonlySet<string> = new Set(),
+  extra: ReadonlySet<string> = new Set(),
+) {
   if (!date.trim()) return "Pick a delivery date.";
   if (skipped.has(date)) return "That delivery day is not available. Choose another day.";
-  if (openDeliveryChoice(date, now, skipped)) return null;
-  return "That delivery date is closed. Monday orders close Sunday at noon, and Thursday orders close Wednesday at noon.";
+  if (openDeliveryChoice(date, now, skipped, extra)) return null;
+  return "That delivery date is closed. Orders close at noon Central the day before delivery.";
 }
 
 function ensureSkippedTable() {
@@ -112,8 +155,56 @@ export function skippedDeliveryDates(businessId: number) {
   return new Set(rows.map((row) => row.date));
 }
 
+let customDatesReady = false;
+
+function ensureCustomTable() {
+  if (customDatesReady) return;
+  const db = getDb();
+  // CREATE through exec cannot run inside placeOrder's transaction on the Turso replica.
+  if (db.inTransaction) return;
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS custom_delivery_dates (
+      business_id INTEGER NOT NULL,
+      delivery_date TEXT NOT NULL,
+      PRIMARY KEY (business_id, delivery_date)
+    )`,
+  );
+  customDatesReady = true;
+}
+
+export function customDeliveryDates(businessId: number) {
+  ensureCustomTable();
+  const rows = getDb()
+    .prepare("SELECT delivery_date AS date FROM custom_delivery_dates WHERE business_id = ?")
+    .all(businessId) as { date: string }[];
+  return new Set(rows.map((row) => row.date));
+}
+
+/** Delivery days staff added in the terminal, beyond Monday and Thursday. */
+export function extraDeliveryDates(businessId: number) {
+  return customDeliveryDates(businessId);
+}
+
+export function addCustomDeliveryDate(businessId: number, date: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return "Enter a delivery date.";
+  const [year, month, day] = date.split("-").map(Number);
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
+    return "Enter a real date.";
+  }
+  if (isDeliveryWeekday(date) || customDeliveryDates(businessId).has(date)) {
+    return "That day is already a delivery day.";
+  }
+  if (Date.now() > deadlineInstant(date).getTime()) return "That delivery day has already closed.";
+  ensureCustomTable();
+  getDb()
+    .prepare("INSERT OR IGNORE INTO custom_delivery_dates (business_id, delivery_date) VALUES (?, ?)")
+    .run(businessId, date);
+  return null;
+}
+
 export function setDeliveryDateSkipped(businessId: number, date: string, skipped: boolean) {
-  if (!isDeliveryWeekday(date)) return false;
+  if (!isWeeklyDeliveryDate(date, extraDeliveryDates(businessId))) return false;
   ensureSkippedTable();
   const db = getDb();
   if (skipped) {

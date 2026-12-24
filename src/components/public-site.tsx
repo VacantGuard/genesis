@@ -1027,8 +1027,8 @@ export function PublicSite({
                   <fieldset id="delivery-date" className="grid gap-3 sm:col-span-2">
                     <legend className="font-medium">Delivery date</legend>
                     <p className="text-sm leading-6 text-[#5d7568]">
-                      Monday delivery closes Sunday at noon. Thursday delivery closes Wednesday at noon. An order
-                      placed Saturday can still choose the coming Thursday.
+                      Each delivery day closes at noon Central the day before. An order placed Saturday can still
+                      choose the coming Thursday.
                     </p>
                     {deliveryChoices.length === 0 ? (
                       <p className="text-sm text-[#5d7568]">No delivery day is open right now.</p>
