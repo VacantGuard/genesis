@@ -12,7 +12,7 @@ import {
 } from "@/lib/delivery-dates";
 import { recordPaidOrder, recordZelleOrder } from "@/lib/order-alert";
 import { HOLIDAY_OFF_MESSAGE, holidayMenuIsLive } from "@/lib/holiday-live";
-import { quoteCheckout, splitIncomingLines } from "@/lib/orders";
+import { orderForPaymentIntent, quoteCheckout, splitIncomingLines } from "@/lib/orders";
 import { currentCustomer } from "@/lib/customer-auth";
 import { chargeCard, paidIntent, stripeSettings } from "@/lib/stripe";
 import { GO_LIVE_MESSAGE, visitorSeesMenu } from "@/lib/go-live";
@@ -106,6 +106,27 @@ export async function POST(request: Request) {
   const account = await currentCustomer();
   const rewardsAccountId = account && account.customerId > 0 && account.businessId === business.id ? account.id : 0;
   const redeemPoints = rewardsAccountId ? Number(body.redeemPoints) || 0 : 0;
+  const incomingIntentId = clean(body.paymentIntentId, 80);
+  if (incomingIntentId && clean(body.payment, 20) !== "zelle") {
+    const paid = await paidIntent(business.id, incomingIntentId);
+    if (!paid.ok) return NextResponse.json({ error: paid.error }, { status: 400 });
+    const existing = orderForPaymentIntent(business.id, paid.paymentIntentId);
+    if (existing) {
+      return NextResponse.json({
+        orderNumber: existing.orderNumber,
+        totalCents: existing.totalCents,
+        customerName: existing.customerName,
+        deliveryDate: existing.deliveryDate,
+        deliveryDateLabel: displayDeliveryDate(existing.deliveryDate),
+        deliveryAddress: existing.deliveryAddress,
+        deliveryLocateUrl: existing.deliveryLocateUrl,
+        items: existing.items,
+        last4: paid.last4 || "CARD",
+        wallet: paid.wallet,
+        receiptSent: false,
+      });
+    }
+  }
   let quote;
   try {
     quote = quoteCheckout(business.id, orderLines, holidayLines, rewardsAccountId, redeemPoints);
@@ -188,8 +209,8 @@ export async function POST(request: Request) {
     for (const line of holidayLines) {
       if (line.note) metadata[`h${line.holidaySizeId}`] = line.note;
     }
-    if (body.paymentIntentId) {
-      const paid = await paidIntent(business.id, clean(body.paymentIntentId, 80));
+    if (incomingIntentId) {
+      const paid = await paidIntent(business.id, incomingIntentId);
       if (!paid.ok) return NextResponse.json({ error: paid.error }, { status: 400 });
       if (paid.metadata.businessId !== String(business.id) || paid.amountCents !== quote.totalCents) {
         return NextResponse.json(

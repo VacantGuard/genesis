@@ -9,7 +9,7 @@ import {
   skippedDeliveryDates,
 } from "@/lib/delivery-dates";
 import { recordPaidOrder } from "@/lib/order-alert";
-import { cleanLineNote, quoteCheckout } from "@/lib/orders";
+import { cleanLineNote, orderForPaymentIntent, quoteCheckout } from "@/lib/orders";
 import { businessIdForWebhook, paidIntent } from "@/lib/stripe";
 
 export const runtime = "nodejs";
@@ -58,6 +58,7 @@ export async function POST(request: Request) {
     note: cleanLineNote(paid.metadata[`h${holidaySizeId}`]),
   }));
   if (lines.length === 0 && holidayLines.length === 0) return NextResponse.json({ received: true });
+  if (orderForPaymentIntent(businessId, paid.paymentIntentId)) return NextResponse.json({ received: true });
   try {
     const rewardsAccountId = Number(paid.metadata.rewardsAccountId || "0") || 0;
     const redeemPoints = Number(paid.metadata.redeemPoints || "0") || 0;
