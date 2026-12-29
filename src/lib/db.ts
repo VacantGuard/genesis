@@ -26,6 +26,8 @@ export type NewOrderInput = {
   orderStatus?: "paid" | "zelle";
   smsOptIn?: boolean;
   stripePaymentIntentId?: string;
+  rewardsAccountId?: number;
+  redeemPoints?: number;
   deliveryDate?: string;
   delivery?: {
     line1: string;

@@ -4,6 +4,7 @@ import { LaunchAnticipation } from "@/components/launch-anticipation";
 import { PublicFooter, PublicHeader, PublicPage } from "@/components/public-chrome";
 import { getHomepageBusiness } from "@/lib/businesses";
 import { checkoutDetails, currentCustomer } from "@/lib/customer-auth";
+import { rewardsForAccount } from "@/lib/rewards";
 import { visitorSeesMenu } from "@/lib/go-live";
 import { HOLIDAY_NOTES, holidayPublicSections } from "@/lib/holiday-catalog";
 import { holidayMenuIsLive } from "@/lib/holiday-live";
@@ -41,6 +42,10 @@ export default async function HolidayPage() {
     );
   }
   const account = await currentCustomer();
+  const rewards =
+    account && account.customerId > 0 && account.businessId === business.id
+      ? rewardsForAccount(account.id, business.id)
+      : null;
   const items = listPublicHolidayItems(business.id);
   const sections = holidayPublicSections(items.map((item) => item.section));
   return (
@@ -52,6 +57,8 @@ export default async function HolidayPage() {
       checkout={checkoutDetails(account, business.id)}
       stripePublishableKey={stripePublishableKey(business.id)}
       canPayWithZelle={Boolean(zelleAccount(business.id))}
+      pointsBalance={rewards?.points ?? 0}
+      signedIn={Boolean(rewards)}
     />
   );
 }

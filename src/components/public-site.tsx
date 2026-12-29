@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { checkoutUnitCents } from "@/lib/checkout-price";
+import { checkoutUnitCents, maxRedeemPoints, redeemDiscountCents } from "@/lib/checkout-price";
+import { RedeemPoints } from "@/components/redeem-points";
 import type { DeliveryChoice } from "@/lib/delivery-dates";
 import { formatMoney, formatWhen } from "@/lib/format";
 import type { CheckoutDetails } from "@/lib/customer-auth";
@@ -149,6 +150,8 @@ export function PublicSite({
   canPayWithZelle = false,
   deliveryChoices,
   holidayLive = true,
+  pointsBalance = 0,
+  signedIn = false,
 }: {
   profile: BusinessProfile;
   menu: PublicCategory[];
@@ -160,6 +163,8 @@ export function PublicSite({
   canPayWithZelle?: boolean;
   deliveryChoices: DeliveryChoice[];
   holidayLive?: boolean;
+  pointsBalance?: number;
+  signedIn?: boolean;
 }) {
   const [cart, setCart] = useState<Record<number, number>>({});
   const [customerName, setCustomerName] = useState(checkout?.name ?? "");
@@ -176,6 +181,7 @@ export function PublicSite({
   const [lineNotes, setLineNotes] = useState<Record<number, string>>({});
   const [cartReady, setCartReady] = useState(false);
   const [smsOptIn, setSmsOptIn] = useState(false);
+  const [redeemPoints, setRedeemPoints] = useState(0);
   const canCard = Boolean(stripePublishableKey);
   const canZelle = canPayWithZelle;
   const [method, setMethod] = useState<"card" | "zelle">(canCard ? "card" : "zelle");
@@ -234,7 +240,10 @@ export function PublicSite({
 
   const count = lines.reduce((sum, line) => sum + line.quantity, 0);
   const unitCents = checkoutUnitCents(count);
-  const total = count * unitCents;
+  const subtotal = count * unitCents;
+  const redeemCap = signedIn ? maxRedeemPoints(pointsBalance, subtotal) : 0;
+  const appliedRedeem = redeemPoints <= redeemCap ? redeemPoints : 0;
+  const total = subtotal - redeemDiscountCents(appliedRedeem);
 
   useEffect(() => {
     if (!stripePublishableKey) return;
@@ -307,6 +316,7 @@ export function PublicSite({
           body: JSON.stringify({
             businessSlug,
             paymentIntentId: intentRef.current || undefined,
+            redeemPoints: appliedRedeem,
             lines: linesRef.current.map((line) => ({
               menuItemId: line.item.id,
               quantity: line.quantity,
@@ -379,7 +389,7 @@ export function PublicSite({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [businessSlug, cartKey, method, profile.name, stripePublishableKey, stripeReady, total]);
+  }, [appliedRedeem, businessSlug, cartKey, method, profile.name, stripePublishableKey, stripeReady, total]);
 
   function add(id: number) {
     setConfirmation(null);
@@ -424,6 +434,7 @@ export function PublicSite({
       },
       deliveryDate,
       businessSlug,
+      redeemPoints: appliedRedeem,
       lines: lines.map((line) => ({
         menuItemId: line.item.id,
         quantity: line.quantity,
@@ -880,6 +891,16 @@ export function PublicSite({
                   ))
                 )}
               </div>
+              {signedIn ? (
+                <div className="mt-6">
+                  <RedeemPoints
+                    balance={pointsBalance}
+                    maxPoints={redeemCap}
+                    value={appliedRedeem}
+                    onChange={setRedeemPoints}
+                  />
+                </div>
+              ) : null}
               <p className="mt-6 flex justify-between border-t border-[#a8c09c]/50 pt-4 text-lg">
                 <span>Total</span>
                 <span>{formatMoney(total)}</span>

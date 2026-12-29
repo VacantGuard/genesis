@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { CustomerProfileForm } from "@/components/customer-profile-form";
+import { ReferralCopy } from "@/components/referral-copy";
 import { displayDeliveryDate } from "@/lib/delivery-dates";
 import { formatMoney, formatWhen } from "@/lib/format";
 import type { CheckoutDetails, CustomerOrder } from "@/lib/customer-auth";
@@ -19,6 +20,8 @@ export function CustomerDashboard({
   profile,
   clientNumber,
   saved,
+  points,
+  referralLink,
 }: {
   name: string;
   phone: string;
@@ -27,6 +30,8 @@ export function CustomerDashboard({
   profile: CheckoutDetails | null;
   clientNumber?: string;
   saved?: boolean;
+  points?: number | null;
+  referralLink?: string;
 }) {
   const address = profile ? savedAddress(profile) : "";
 
@@ -40,6 +45,19 @@ export function CustomerDashboard({
           Back to the menu
         </Link>
       </div>
+
+      {points != null ? (
+        <section aria-labelledby="your-rewards">
+          <h2 id="your-rewards" className="font-serif text-3xl tracking-tight">
+            Rewards
+          </h2>
+          <p className="mt-4 text-sm leading-6 text-[#5d7568]">
+            {points} point{points === 1 ? "" : "s"}. Each meal on an order earns 1 point. 100 points is $10 off
+            at checkout. A referral earns 30 points for you and for the new customer after their first order.
+          </p>
+          {referralLink ? <ReferralCopy link={referralLink} /> : null}
+        </section>
+      ) : null}
 
       <section aria-labelledby="your-profile">
         <h2 id="your-profile" className="font-serif text-3xl tracking-tight">

@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { currentBusiness } from "@/lib/current-business";
 import { ordersForCustomerRecord } from "@/lib/customer-orders";
 import { getCustomer } from "@/lib/directory";
+import { rewardsForCustomer } from "@/lib/rewards";
 import { displayDeliveryDate } from "@/lib/delivery-dates";
 import { formatMoney, formatWhen } from "@/lib/format";
 
@@ -11,6 +12,7 @@ export default async function CustomerOrdersPage({ params }: { params: Promise<{
   const customer = getCustomer(business.id, Number((await params).id));
   if (!customer) notFound();
   const orders = ordersForCustomerRecord(business.id, customer);
+  const rewards = rewardsForCustomer(business.id, customer.id);
 
   return (
     <>
@@ -27,6 +29,13 @@ export default async function CustomerOrdersPage({ params }: { params: Promise<{
           {customer.email ? ` · ${customer.email}` : ""}
           {customer.companyName ? ` · ${customer.companyName}` : ""}
         </p>
+        {rewards ? (
+          <p className="mt-2 text-sm text-muted-foreground">
+            {rewards.points} point{rewards.points === 1 ? "" : "s"}
+          </p>
+        ) : (
+          <p className="mt-2 text-sm text-muted-foreground">No signed-in account, so this customer has no points.</p>
+        )}
       </div>
       <section className="grid gap-3">
         <h2 className="font-heading text-2xl tracking-tight">Previous orders</h2>

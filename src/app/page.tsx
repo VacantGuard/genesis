@@ -1,6 +1,7 @@
 import { LaunchAnticipation } from "@/components/launch-anticipation";
 import { PublicSite } from "@/components/public-site";
 import { checkoutDetails, currentCustomer } from "@/lib/customer-auth";
+import { rewardsForAccount } from "@/lib/rewards";
 import { getHomepageBusiness, getMenuWeekNote } from "@/lib/businesses";
 import { visitorSeesMenu } from "@/lib/go-live";
 import { homepageHolidayMenuLive } from "@/lib/holiday-live";
@@ -29,6 +30,10 @@ export default async function HomePage() {
   const business = getHomepageBusiness();
   const menu = getPublicMenu(business.id);
   const account = await currentCustomer();
+  const rewards =
+    account && account.customerId > 0 && account.businessId === business.id
+      ? rewardsForAccount(account.id, business.id)
+      : null;
   return (
     <PublicSite
       profile={{ name: business.name, about: business.about, weekNote: getMenuWeekNote(business.id) }}
@@ -37,6 +42,8 @@ export default async function HomePage() {
       businessSlug={business.slug}
       accountName={account?.name ?? null}
       checkout={checkoutDetails(account, business.id)}
+      pointsBalance={rewards?.points ?? 0}
+      signedIn={Boolean(rewards)}
       stripePublishableKey={stripePublishableKey(business.id)}
       canPayWithZelle={Boolean(zelleAccount(business.id))}
       deliveryChoices={deliveryChoices(new Date(), skippedDeliveryDates(business.id), extraDeliveryDates(business.id))}

@@ -9,7 +9,7 @@ import {
   skippedDeliveryDates,
 } from "@/lib/delivery-dates";
 import { recordPaidOrder } from "@/lib/order-alert";
-import { cleanLineNote, quoteCart } from "@/lib/orders";
+import { cleanLineNote, quoteCheckout } from "@/lib/orders";
 import { businessIdForWebhook, paidIntent } from "@/lib/stripe";
 
 export const runtime = "nodejs";
@@ -59,7 +59,9 @@ export async function POST(request: Request) {
   }));
   if (lines.length === 0 && holidayLines.length === 0) return NextResponse.json({ received: true });
   try {
-    const quote = quoteCart(businessId, lines, holidayLines);
+    const rewardsAccountId = Number(paid.metadata.rewardsAccountId || "0") || 0;
+    const redeemPoints = Number(paid.metadata.redeemPoints || "0") || 0;
+    const quote = quoteCheckout(businessId, lines, holidayLines, rewardsAccountId, redeemPoints);
     if (quote.totalCents !== paid.amountCents) return NextResponse.json({ received: true });
     const holidayOnly = holidayLines.length > 0 && lines.length === 0;
     const deliveryDate = holidayOnly
@@ -91,6 +93,8 @@ export async function POST(request: Request) {
       delivery,
       lines,
       holidayLines,
+      rewardsAccountId: quote.rewardsAccountId,
+      redeemPoints: quote.redeemPoints,
     });
   } catch (error) {
     if (error instanceof OrderError) return NextResponse.json({ received: true });
