@@ -12,7 +12,8 @@ import {
 } from "@/lib/delivery-dates";
 import { recordPaidOrder, recordZelleOrder } from "@/lib/order-alert";
 import { HOLIDAY_OFF_MESSAGE, holidayMenuIsLive } from "@/lib/holiday-live";
-import { quoteCart, splitIncomingLines } from "@/lib/orders";
+import { quoteCheckout, splitIncomingLines } from "@/lib/orders";
+import { currentCustomer } from "@/lib/customer-auth";
 import { chargeCard, paidIntent, stripeSettings } from "@/lib/stripe";
 import { GO_LIVE_MESSAGE, visitorSeesMenu } from "@/lib/go-live";
 import { zelleAccount } from "@/lib/zelle";
@@ -40,6 +41,7 @@ type Body = {
   paymentMethodId?: string;
   paymentIntentId?: string;
   lines?: { menuItemId?: number; holidaySizeId?: number; quantity?: number; note?: string }[];
+  redeemPoints?: number;
 };
 
 function clean(value: unknown, max: number) {
@@ -101,9 +103,12 @@ export async function POST(request: Request) {
   let cardLast4 = "";
   let wallet = "";
   let stripePaymentIntentId = "";
+  const account = await currentCustomer();
+  const rewardsAccountId = account && account.customerId > 0 && account.businessId === business.id ? account.id : 0;
+  const redeemPoints = rewardsAccountId ? Number(body.redeemPoints) || 0 : 0;
   let quote;
   try {
-    quote = quoteCart(business.id, orderLines, holidayLines);
+    quote = quoteCheckout(business.id, orderLines, holidayLines, rewardsAccountId, redeemPoints);
   } catch (error) {
     if (error instanceof OrderError) return NextResponse.json({ error: error.message }, { status: 400 });
     throw error;
@@ -127,6 +132,8 @@ export async function POST(request: Request) {
         delivery,
         lines: orderLines,
         holidayLines,
+        rewardsAccountId: quote.rewardsAccountId,
+        redeemPoints: quote.redeemPoints,
       });
       return NextResponse.json({
         orderNumber: saved.orderNumber,
@@ -172,6 +179,8 @@ export async function POST(request: Request) {
       deliveryDate,
       lines: orderLines.map((line) => `${line.menuItemId}:${line.quantity}`).join(","),
       holiday: holidayLines.map((line) => `${line.holidaySizeId}:${line.quantity}`).join(","),
+      rewardsAccountId: String(quote.rewardsAccountId),
+      redeemPoints: String(quote.redeemPoints),
     };
     for (const line of orderLines) {
       if (line.note) metadata[`n${line.menuItemId}`] = line.note;
@@ -228,6 +237,8 @@ export async function POST(request: Request) {
       delivery,
       lines: orderLines,
       holidayLines,
+      rewardsAccountId: quote.rewardsAccountId,
+      redeemPoints: quote.redeemPoints,
     });
     return NextResponse.json({
       orderNumber: saved.orderNumber,

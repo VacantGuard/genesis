@@ -1,4 +1,5 @@
 import { checkoutUnitCents } from "./checkout-price.ts";
+import { applyRedeem, ensureRewards, mealCount, rewardsForAccount, settleOrderRewards } from "./rewards.ts";
 import { ensureHolidayMenu, priceHolidayLines } from "./holiday-menu.ts";
 import {
   deliveryLocateUrl,
@@ -120,7 +121,27 @@ export function quoteCart(businessId: number, lines: NewOrderInput["lines"], hol
   return {
     priced: [...weekly.priced, ...holiday.priced],
     totalCents: weekly.totalCents + holiday.totalCents,
+    meals: mealCount(lines, holidayLines),
   };
+}
+
+export function quoteCheckout(
+  businessId: number,
+  lines: NewOrderInput["lines"],
+  holidayLines: HolidayOrderLineInput[],
+  rewardsAccountId = 0,
+  redeemPoints = 0,
+) {
+  const quote = quoteCart(businessId, lines, holidayLines);
+  if (!rewardsAccountId || rewardsAccountId <= 0) {
+    if (redeemPoints) throw new OrderError("Sign in to redeem points.");
+    return { ...quote, redeemPoints: 0, discountCents: 0, rewardsAccountId: 0 };
+  }
+  ensureRewards();
+  const account = rewardsForAccount(rewardsAccountId, businessId);
+  if (!account) throw new OrderError("Sign in to redeem points.");
+  const redeemed = applyRedeem(quote.totalCents, account.points, redeemPoints);
+  return { ...quote, ...redeemed, rewardsAccountId: account.accountId };
 }
 
 export function splitIncomingLines(
@@ -218,6 +239,7 @@ export function placeOrder(businessId: number, input: NewOrderInput) {
   const db = getDb();
   if ((input.holidayLines?.length ?? 0) > 0) ensureHolidayMenu();
   else extraDeliveryDates(businessId);
+  ensureRewards();
   const run = db.transaction(() => {
     const orderColumns = db.prepare("PRAGMA table_info(orders)").all() as { name: string }[];
     if (!orderColumns.some((column) => column.name === "sms_opt_in")) {
@@ -234,7 +256,14 @@ export function placeOrder(businessId: number, input: NewOrderInput) {
         .get(businessId, paymentIntentId) as { id: number } | undefined;
       if (existing) return savedOrder(db, existing.id);
     }
-    const { priced, totalCents } = quoteCart(businessId, input.lines, input.holidayLines ?? []);
+    const quoted = quoteCheckout(
+      businessId,
+      input.lines,
+      input.holidayLines ?? [],
+      input.rewardsAccountId ?? 0,
+      input.redeemPoints ?? 0,
+    );
+    const { priced, totalCents } = quoted;
     ensureOrderDeliveryColumns(db);
     const holidayOnly = (input.holidayLines?.length ?? 0) > 0 && input.lines.length === 0;
     const deliveryDate = holidayOnly
@@ -295,6 +324,15 @@ export function placeOrder(businessId: number, input: NewOrderInput) {
         delivery,
       });
     }
+    settleOrderRewards({
+      businessId,
+      accountId: quoted.rewardsAccountId,
+      orderId,
+      meals: quoted.meals,
+      redeemPoints: quoted.redeemPoints,
+      phone: input.phone,
+      email: input.email,
+    });
     return {
       id: orderId,
       created: true,

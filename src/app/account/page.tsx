@@ -3,6 +3,7 @@ import { CustomerDashboard } from "@/components/customer-dashboard";
 import { PublicFooter, PublicHeader, PublicPage } from "@/components/public-chrome";
 import { signOutAction } from "@/lib/customer-actions";
 import { checkoutDetails, currentCustomer, ordersForCustomer } from "@/lib/customer-auth";
+import { rewardsForAccount } from "@/lib/rewards";
 import { getCustomer } from "@/lib/directory";
 import { getHomepageBusiness } from "@/lib/businesses";
 import { homepageHolidayMenuLive } from "@/lib/holiday-live";
@@ -21,6 +22,8 @@ export default async function AccountPage({
   const menuHref = business.slug ? `/b/${business.slug}` : "/";
   const profile = checkoutDetails(account, account.businessId);
   const customer = profile ? getCustomer(account.businessId, account.customerId) : null;
+  const rewards =
+    account.customerId > 0 ? rewardsForAccount(account.id, account.businessId) : null;
 
   return (
     <PublicPage>
@@ -43,6 +46,8 @@ export default async function AccountPage({
         profile={profile}
         clientNumber={customer?.clientNumber}
         saved={query.saved === "1"}
+        points={rewards?.points ?? null}
+        referralLink={rewards?.referralLink ?? ""}
       />
       <PublicFooter />
     </PublicPage>

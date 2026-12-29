@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { RedeemPoints } from "@/components/redeem-points";
+import { maxRedeemPoints, redeemDiscountCents } from "@/lib/checkout-price";
 import type { CheckoutDetails } from "@/lib/customer-auth";
 import { formatMoney } from "@/lib/format";
 import type { HolidayItem } from "@/lib/holiday-menu";
@@ -63,6 +65,8 @@ export function HolidaySite({
   checkout,
   stripePublishableKey,
   canPayWithZelle,
+  pointsBalance = 0,
+  signedIn = false,
 }: {
   businessSlug: string;
   items: HolidayItem[];
@@ -71,6 +75,8 @@ export function HolidaySite({
   checkout: CheckoutDetails | null;
   stripePublishableKey: string | null;
   canPayWithZelle: boolean;
+  pointsBalance?: number;
+  signedIn?: boolean;
 }) {
   const [section, setSection] = useState(sections[0] ?? "Beef");
   const [cart, setCart] = useState<Record<number, number>>({});
@@ -101,6 +107,7 @@ export function HolidaySite({
   const paymentRef = useRef<{ destroy: () => void } | null>(null);
   const intentRef = useRef("");
   const [stripeReady, setStripeReady] = useState(false);
+  const [redeemPoints, setRedeemPoints] = useState(0);
 
   const sizes = useMemo(
     () =>
@@ -116,7 +123,10 @@ export function HolidaySite({
   const lines = sizes
     .filter((size) => (cart[size.id] ?? 0) > 0)
     .map((size) => ({ ...size, quantity: cart[size.id] ?? 0 }));
-  const total = lines.reduce((sum, line) => sum + line.priceCents * line.quantity, 0);
+  const subtotal = lines.reduce((sum, line) => sum + line.priceCents * line.quantity, 0);
+  const redeemCap = signedIn ? maxRedeemPoints(pointsBalance, subtotal) : 0;
+  const appliedRedeem = redeemPoints <= redeemCap ? redeemPoints : 0;
+  const total = subtotal - redeemDiscountCents(appliedRedeem);
   const visible = items.filter((item) => item.section === section);
 
   function setQty(sizeId: number, quantity: number) {
@@ -145,6 +155,7 @@ export function HolidaySite({
         state: deliveryState,
         postalCode: deliveryPostalCode,
       },
+      redeemPoints: appliedRedeem,
       lines: lines.map((line) => ({
         holidaySizeId: line.id,
         quantity: line.quantity,
@@ -200,6 +211,7 @@ export function HolidaySite({
           body: JSON.stringify({
             businessSlug,
             paymentIntentId: intentRef.current || undefined,
+            redeemPoints: appliedRedeem,
             lines: linesRef.current.map((line) => ({ holidaySizeId: line.id, quantity: line.quantity })),
           }),
         });
@@ -231,7 +243,7 @@ export function HolidaySite({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [businessSlug, cartKey, method, stripePublishableKey, stripeReady, total]);
+  }, [appliedRedeem, businessSlug, cartKey, method, stripePublishableKey, stripeReady, total]);
 
   async function postOrder(extra: Record<string, unknown>) {
     const response = await fetch("/api/orders", {
@@ -476,6 +488,14 @@ export function HolidaySite({
               ) : null}
             </label>
           ))}
+          {signedIn ? (
+            <RedeemPoints
+              balance={pointsBalance}
+              maxPoints={redeemCap}
+              value={appliedRedeem}
+              onChange={setRedeemPoints}
+            />
+          ) : null}
           <p className="font-semibold">Total {formatMoney(total)}</p>
           <input className={field} placeholder="Name" value={customerName} onChange={(event) => setCustomerName(event.target.value)} required />
           <input className={field} placeholder="Phone" value={phone} onChange={(event) => setPhone(event.target.value)} required />

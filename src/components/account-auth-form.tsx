@@ -8,11 +8,12 @@ import { Input } from "@/components/ui/input";
 
 const initial: AccountFormState = { error: "" };
 
-export function AccountAuthForm({ mode }: { mode: "signup" | "login" }) {
+export function AccountAuthForm({ mode, referralCode = "" }: { mode: "signup" | "login"; referralCode?: string }) {
   const [state, action, pending] = useActionState(mode === "signup" ? signUpAction : signInAction, initial);
 
   return (
     <form action={action} className="mt-8 grid gap-3">
+      {mode === "signup" && referralCode ? <input type="hidden" name="referralCode" value={referralCode} /> : null}
       {mode === "signup" ? (
         <>
           <label className="grid gap-1.5 text-sm">

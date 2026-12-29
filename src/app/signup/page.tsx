@@ -7,8 +7,13 @@ import { homepageHolidayMenuLive } from "@/lib/holiday-live";
 
 export const metadata = { title: "Create account" };
 
-export default async function PublicSignupPage() {
+export default async function PublicSignupPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ ref?: string }>;
+}) {
   if (await currentCustomer()) redirect("/account");
+  const referralCode = ((await searchParams).ref ?? "").trim();
 
   return (
     <PublicPage>
@@ -18,7 +23,13 @@ export default async function PublicSignupPage() {
         <p className="mt-3 text-sm leading-6 text-[#5d7568]">
           Save your name, phone, email, and delivery address. After this, checkout fills those in for you.
         </p>
-        <AccountAuthForm mode="signup" />
+        {referralCode ? (
+          <p className="mt-3 text-sm leading-6 text-[#5d7568]">
+            This signup uses a referral link. After your first order, you and the person who referred you each
+            get 30 points.
+          </p>
+        ) : null}
+        <AccountAuthForm mode="signup" referralCode={referralCode} />
         <Link href="/account/login" className="mt-6 text-sm underline">
           Already have an account
         </Link>

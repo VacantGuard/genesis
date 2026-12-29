@@ -5,6 +5,7 @@ import { ordersForCustomerRecord, syncOrdersToCustomer } from "./customer-orders
 import { readDeliveryAddress, type DeliveryAddress } from "./delivery";
 import { ensureClientNumbers, getCustomer, listCompanies } from "./directory";
 import { getDb } from "./db";
+import { attachReferral, ensureReferralCode, ensureRewards } from "./rewards";
 
 const COOKIE = "customer_session";
 const BYPASS_COOKIE = "customer_bypass";
@@ -297,8 +298,10 @@ export function registerCustomerAccount(input: {
   email: string;
   password: string;
   delivery?: DeliveryAddress;
+  referralCode?: string;
 }) {
   ensureAccounts();
+  ensureRewards();
   const business = getHomepageBusiness();
   const name = input.name.trim().replace(/\s+/g, " ").slice(0, 80);
   const phone = input.phone.trim().replace(/\s+/g, " ").slice(0, 40);
@@ -382,6 +385,8 @@ export function registerCustomerAccount(input: {
   })();
 
   ensureClientNumbers(business.id);
+  ensureReferralCode(accountId);
+  if (input.referralCode) attachReferral(accountId, business.id, input.referralCode);
   const linked = accountById(accountId);
   if (linked) syncOrdersToCustomer(linked.businessId, linked.customerId, linked.phone, linked.email);
   return { ok: true as const, accountId };
@@ -393,6 +398,7 @@ export async function signUpCustomer(input: {
   email: string;
   password: string;
   delivery?: DeliveryAddress;
+  referralCode?: string;
 }) {
   const result = registerCustomerAccount(input);
   if (!result.ok) return result;

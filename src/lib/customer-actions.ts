@@ -33,6 +33,7 @@ export async function signUpAction(_state: AccountFormState, formData: FormData)
       state: formData.get("state"),
       postalCode: formData.get("postalCode"),
     }),
+    referralCode: String(formData.get("referralCode") ?? ""),
   });
   if (!result.ok) return { error: result.error };
   redirect("/account");
