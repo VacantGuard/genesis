@@ -32,10 +32,12 @@ export function PublicHeader({
   accountName,
   sectionLinks = false,
   signOut,
+  holidayLive = true,
 }: {
   accountName?: string | null;
   sectionLinks?: boolean;
   signOut?: ReactNode;
+  holidayLive?: boolean;
 }) {
   const section = (id: string) => (sectionLinks ? `#${id}` : `/#${id}`);
 
@@ -55,9 +57,11 @@ export function PublicHeader({
           <a href={section("menu")} className="hidden hover:text-[#fc968a] sm:inline">
             Menu
           </a>
-          <Link href="/holiday" className="hover:text-[#fc968a]">
-            Holiday
-          </Link>
+          {holidayLive ? (
+            <Link href="/holiday" className="hover:text-[#fc968a]">
+              Holiday
+            </Link>
+          ) : null}
           <a href={section("about")} className="hidden hover:text-[#fc968a] sm:inline">
             About
           </a>

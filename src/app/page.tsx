@@ -3,6 +3,7 @@ import { PublicSite } from "@/components/public-site";
 import { checkoutDetails, currentCustomer } from "@/lib/customer-auth";
 import { getHomepageBusiness, getMenuWeekNote } from "@/lib/businesses";
 import { visitorSeesMenu } from "@/lib/go-live";
+import { homepageHolidayMenuLive } from "@/lib/holiday-live";
 import { getPublicMenu } from "@/lib/menu";
 import { listReviews } from "@/lib/reviews";
 import { deliveryChoices, extraDeliveryDates, skippedDeliveryDates } from "@/lib/delivery-dates";
@@ -39,6 +40,7 @@ export default async function HomePage() {
       stripePublishableKey={stripePublishableKey(business.id)}
       canPayWithZelle={Boolean(zelleAccount(business.id))}
       deliveryChoices={deliveryChoices(new Date(), skippedDeliveryDates(business.id), extraDeliveryDates(business.id))}
+      holidayLive={homepageHolidayMenuLive()}
     />
   );
 }

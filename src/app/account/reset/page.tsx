@@ -4,6 +4,7 @@ import { PasswordResetForm } from "@/components/password-reset-form";
 import { PublicFooter, PublicHeader, PublicPage } from "@/components/public-chrome";
 import { currentCustomer } from "@/lib/customer-auth";
 import { resetTokenValid } from "@/lib/customer-reset";
+import { homepageHolidayMenuLive } from "@/lib/holiday-live";
 
 export const metadata = { title: "Reset password" };
 
@@ -18,7 +19,7 @@ export default async function PasswordResetPage({
 
   return (
     <PublicPage>
-      <PublicHeader />
+      <PublicHeader holidayLive={homepageHolidayMenuLive()} />
       <main className="mx-auto flex max-w-md flex-col px-6 py-14">
       <h1 className="font-serif text-4xl tracking-tight sm:text-5xl">Reset password</h1>
       {token ? (

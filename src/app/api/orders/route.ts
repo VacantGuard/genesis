@@ -11,6 +11,7 @@ import {
   skippedDeliveryDates,
 } from "@/lib/delivery-dates";
 import { recordPaidOrder, recordZelleOrder } from "@/lib/order-alert";
+import { HOLIDAY_OFF_MESSAGE, holidayMenuIsLive } from "@/lib/holiday-live";
 import { quoteCart, splitIncomingLines } from "@/lib/orders";
 import { chargeCard, paidIntent, stripeSettings } from "@/lib/stripe";
 import { GO_LIVE_MESSAGE, visitorSeesMenu } from "@/lib/go-live";
@@ -88,6 +89,9 @@ export async function POST(request: Request) {
   const business = slug ? getBusinessBySlug(slug) : getHomepageBusiness();
   if (!business) {
     return NextResponse.json({ error: "That menu is not available." }, { status: 400 });
+  }
+  if (holidayLines.length > 0 && !holidayMenuIsLive(business.id)) {
+    return NextResponse.json({ error: HOLIDAY_OFF_MESSAGE }, { status: 400 });
   }
   const dateError = holidayOnly
     ? holidayDeliveryDateError(deliveryDate)

@@ -7,6 +7,7 @@ import { getPublicMenu } from "@/lib/menu";
 import { listReviews } from "@/lib/reviews";
 import { deliveryChoices, extraDeliveryDates, skippedDeliveryDates } from "@/lib/delivery-dates";
 import { visitorSeesMenu } from "@/lib/go-live";
+import { holidayMenuIsLive } from "@/lib/holiday-live";
 import { stripePublishableKey } from "@/lib/stripe";
 import { zelleAccount } from "@/lib/zelle";
 
@@ -41,6 +42,7 @@ export default async function BusinessMenuPage({ params }: { params: Promise<{ s
       stripePublishableKey={stripePublishableKey(business.id)}
       canPayWithZelle={Boolean(zelleAccount(business.id))}
       deliveryChoices={deliveryChoices(new Date(), skippedDeliveryDates(business.id), extraDeliveryDates(business.id))}
+      holidayLive={holidayMenuIsLive(business.id)}
     />
   );
 }

@@ -8,7 +8,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { currentBusiness } from "@/lib/current-business";
 import { formatMoney } from "@/lib/format";
 import { HOLIDAY_SECTIONS, holidayEditorSections } from "@/lib/holiday-catalog";
-import { createHolidayItemAction, deleteHolidayItemAction, updateHolidayItemAction } from "@/lib/holiday-actions";
+import {
+  createHolidayItemAction,
+  deleteHolidayItemAction,
+  setHolidayMenuLiveAction,
+  updateHolidayItemAction,
+} from "@/lib/holiday-actions";
+import { holidayMenuIsLive } from "@/lib/holiday-live";
 import { listHolidayItems } from "@/lib/holiday-menu";
 
 export default async function HolidayDeskPage({
@@ -20,6 +26,7 @@ export default async function HolidayDeskPage({
   const business = await currentBusiness();
   const items = listHolidayItems(business.id);
   const sections = holidayEditorSections(items.map((item) => item.section));
+  const live = holidayMenuIsLive(business.id);
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-8">
@@ -30,6 +37,22 @@ export default async function HolidayDeskPage({
         </p>
       </div>
       <Flash error={query.error} saved={query.saved} />
+      <section className="flex flex-col gap-3 rounded-lg border bg-card p-4">
+        <div>
+          <h2 className="font-heading text-xl font-semibold">Public holiday menu</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {live
+              ? "Customers can see the holiday menu and order from it."
+              : "Customers cannot see the holiday menu or order from it. You can still edit meals here."}
+          </p>
+        </div>
+        <form action={setHolidayMenuLiveAction}>
+          <input type="hidden" name="live" value={live ? "0" : "1"} />
+          <Button type="submit" variant={live ? "outline" : "default"}>
+            {live ? "Turn holiday menu off" : "Turn holiday menu on"}
+          </Button>
+        </form>
+      </section>
       <datalist id="holiday-sections">
         {HOLIDAY_SECTIONS.map((section) => (
           <option key={section} value={section} />

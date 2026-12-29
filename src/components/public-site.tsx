@@ -148,6 +148,7 @@ export function PublicSite({
   stripePublishableKey,
   canPayWithZelle = false,
   deliveryChoices,
+  holidayLive = true,
 }: {
   profile: BusinessProfile;
   menu: PublicCategory[];
@@ -158,6 +159,7 @@ export function PublicSite({
   stripePublishableKey?: string | null;
   canPayWithZelle?: boolean;
   deliveryChoices: DeliveryChoice[];
+  holidayLive?: boolean;
 }) {
   const [cart, setCart] = useState<Record<number, number>>({});
   const [customerName, setCustomerName] = useState(checkout?.name ?? "");
@@ -620,7 +622,7 @@ export function PublicSite({
 
   return (
     <div className="min-h-screen bg-[#fdeae3] pb-16 text-[#496252] md:pb-0">
-      <PublicHeader accountName={accountName} sectionLinks />
+      <PublicHeader accountName={accountName} sectionLinks holidayLive={holidayLive} />
 
       <main id="top">
         <section id="menu" className="scroll-mt-24">

@@ -1,9 +1,12 @@
+import Link from "next/link";
 import { HolidaySite } from "@/components/holiday-site";
 import { LaunchAnticipation } from "@/components/launch-anticipation";
+import { PublicFooter, PublicHeader, PublicPage } from "@/components/public-chrome";
 import { getHomepageBusiness } from "@/lib/businesses";
 import { checkoutDetails, currentCustomer } from "@/lib/customer-auth";
 import { visitorSeesMenu } from "@/lib/go-live";
 import { HOLIDAY_NOTES, holidayPublicSections } from "@/lib/holiday-catalog";
+import { holidayMenuIsLive } from "@/lib/holiday-live";
 import { listPublicHolidayItems } from "@/lib/holiday-menu";
 import { stripePublishableKey } from "@/lib/stripe";
 import { zelleAccount } from "@/lib/zelle";
@@ -19,6 +22,24 @@ export const metadata = {
 export default async function HolidayPage() {
   if (!(await visitorSeesMenu())) return <LaunchAnticipation />;
   const business = getHomepageBusiness();
+  const live = holidayMenuIsLive(business.id);
+  if (!live) {
+    return (
+      <PublicPage>
+        <PublicHeader holidayLive={false} />
+        <main className="mx-auto flex max-w-xl flex-col gap-4 px-6 py-16">
+          <h1 className="font-serif text-4xl tracking-tight">Holiday menu</h1>
+          <p className="text-sm leading-6 text-[#5d7568]">
+            The holiday menu is off. The weekly menu is still open.
+          </p>
+          <Link href="/" className="text-sm font-medium text-[#fc968a] underline-offset-4 hover:underline">
+            Weekly menu
+          </Link>
+        </main>
+        <PublicFooter />
+      </PublicPage>
+    );
+  }
   const account = await currentCustomer();
   const items = listPublicHolidayItems(business.id);
   const sections = holidayPublicSections(items.map((item) => item.section));

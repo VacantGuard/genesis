@@ -1,6 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PublicFooter, PublicHeader, PublicPage } from "@/components/public-chrome";
+import { homepageHolidayMenuLive } from "@/lib/holiday-live";
+
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "TigEats Privacy Policy",
@@ -11,7 +14,7 @@ export const metadata: Metadata = {
 export default function PrivacyPage() {
   return (
     <PublicPage>
-    <PublicHeader />
+    <PublicHeader holidayLive={homepageHolidayMenuLive()} />
     <main className="mx-auto grid max-w-2xl gap-4 px-6 py-16 text-sm leading-7">
       <h1 className="font-serif text-4xl tracking-tight sm:text-5xl">Privacy Policy</h1>
       <p>

@@ -5,6 +5,7 @@ import { signOutAction } from "@/lib/customer-actions";
 import { checkoutDetails, currentCustomer, ordersForCustomer } from "@/lib/customer-auth";
 import { getCustomer } from "@/lib/directory";
 import { getHomepageBusiness } from "@/lib/businesses";
+import { homepageHolidayMenuLive } from "@/lib/holiday-live";
 
 export const metadata = { title: "Your orders" };
 
@@ -24,6 +25,7 @@ export default async function AccountPage({
   return (
     <PublicPage>
       <PublicHeader
+        holidayLive={homepageHolidayMenuLive()}
         accountName={account.name}
         signOut={
           <form action={signOutAction}>

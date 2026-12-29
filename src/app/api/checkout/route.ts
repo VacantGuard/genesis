@@ -9,6 +9,7 @@ import {
   normalizeHolidayDeliveryDate,
   skippedDeliveryDates,
 } from "@/lib/delivery-dates";
+import { HOLIDAY_OFF_MESSAGE, holidayMenuIsLive } from "@/lib/holiday-live";
 import { quoteCart, splitIncomingLines } from "@/lib/orders";
 import { GO_LIVE_MESSAGE, visitorSeesMenu } from "@/lib/go-live";
 import { ensureApplePayDomains, openCheckout } from "@/lib/stripe";
@@ -58,6 +59,9 @@ export async function POST(request: Request) {
   const business = slug ? getBusinessBySlug(slug) : getHomepageBusiness();
   if (!business) {
     return NextResponse.json({ error: "That menu is not available." }, { status: 400 });
+  }
+  if (holidayLines.length > 0 && !holidayMenuIsLive(business.id)) {
+    return NextResponse.json({ error: HOLIDAY_OFF_MESSAGE }, { status: 400 });
   }
 
   const holidayOnly = holidayLines.length > 0 && orderLines.length === 0;

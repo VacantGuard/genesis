@@ -2,9 +2,11 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { requireSession } from "./auth.ts";
 import { currentBusiness } from "./current-business.ts";
 import { OrderError } from "./db.ts";
 import { parseDollarsToCents } from "./format.ts";
+import { setHolidayMenuLive } from "./holiday-live.ts";
 import {
   clearHolidayPhoto,
   createHolidayItem,
@@ -24,7 +26,17 @@ function fail(message: string): never {
 function done(message: string): never {
   revalidatePath("/holiday");
   revalidatePath("/terminal/holiday");
+  revalidatePath("/");
+  revalidatePath("/b/tigeats");
   redirect(`/terminal/holiday?saved=${encodeURIComponent(message)}`);
+}
+
+export async function setHolidayMenuLiveAction(formData: FormData) {
+  await requireSession();
+  const business = await currentBusiness();
+  const live = field(formData, "live") === "1";
+  setHolidayMenuLive(business.id, live);
+  done(live ? "Holiday menu is on for the public site." : "Holiday menu is off. Meals, photos, and past orders are still saved.");
 }
 
 function cleanSection(value: string) {
