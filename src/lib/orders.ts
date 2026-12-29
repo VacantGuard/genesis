@@ -348,6 +348,21 @@ export function placeOrder(businessId: number, input: NewOrderInput) {
   return run();
 }
 
+/** A Stripe payment records one ticket. A later webhook or browser post reads that same ticket. */
+export function orderForPaymentIntent(businessId: number, paymentIntentId: string) {
+  const id = paymentIntentId.trim();
+  if (!id) return null;
+  const db = getDb();
+  ensureStripeColumn(db);
+  const existing = db
+    .prepare(
+      "SELECT id FROM orders WHERE business_id = ? AND stripe_payment_intent_id = ? AND stripe_payment_intent_id != ''",
+    )
+    .get(businessId, id) as { id: number } | undefined;
+  if (!existing) return null;
+  return savedOrder(db, existing.id);
+}
+
 export function markZelleReceived(businessId: number, orderId: number) {
   const result = getDb()
     .prepare(
