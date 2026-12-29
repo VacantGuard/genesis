@@ -169,10 +169,9 @@ export function PublicSite({
 
       <main id="top">
         <section className="flex min-h-[100svh] flex-col items-center justify-end bg-[#171a20] px-6 pb-24 pt-20 text-center text-white">
-          <p className="text-sm tracking-[0.18em] text-white/70 uppercase">Weekly meal prep</p>
-          <h1 className="mt-3 text-5xl font-medium tracking-tight sm:text-7xl">{profile.name}</h1>
+          <h1 className="text-5xl font-medium tracking-tight sm:text-7xl">{profile.name}</h1>
           <p className="mt-3 max-w-md text-sm text-white/80">
-            Portioned meals for the week. Order here, then pick them up at the kitchen.
+            Portioned meals for the week. Order here for delivery.
           </p>
           <div className="mt-8 flex flex-wrap justify-center gap-4">
             <a

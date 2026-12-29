@@ -13,7 +13,7 @@ const fraunces = Fraunces({
 });
 
 export const metadata: Metadata = {
-  title: "Kitchen",
+  title: "TigEats",
   description: "Weekly meal prep menu, order payment, and a staff terminal.",
 };
 
