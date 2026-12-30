@@ -173,6 +173,7 @@ export async function saveSlackAction(formData: FormData) {
     }
     saveSlackRouting(business.id, {
       botToken: field(formData, "botToken"),
+      signingSecret: field(formData, "signingSecret"),
       ordersChannel: field(formData, "ordersChannel"),
       textsChannel: field(formData, "textsChannel"),
       menuChannel: field(formData, "menuChannel"),

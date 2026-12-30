@@ -2,6 +2,7 @@ import { getDb } from "./db.ts";
 
 export type SlackRouting = {
   hasBotToken: boolean;
+  hasSigningSecret: boolean;
   ordersChannel: string;
   textsChannel: string;
   menuChannel: string;
@@ -11,6 +12,8 @@ export type SlackPostResult = {
   configured: boolean;
   ok: boolean;
   detail: string;
+  ts: string;
+  channel: string;
 };
 
 const CHANNEL_NAME = /^[a-z0-9][a-z0-9_-]{0,79}$/;
@@ -33,18 +36,28 @@ function ensureSlackRoutingColumns() {
   if (!names.has("slack_menu_channel")) {
     db.exec("ALTER TABLE businesses ADD COLUMN slack_menu_channel TEXT NOT NULL DEFAULT ''");
   }
+  if (!names.has("slack_signing_secret")) {
+    db.exec("ALTER TABLE businesses ADD COLUMN slack_signing_secret TEXT NOT NULL DEFAULT ''");
+  }
 }
 
 function routingRow(businessId: number) {
   ensureSlackRoutingColumns();
   return getDb()
     .prepare(
-      `SELECT slack_bot_token AS token, slack_orders_channel AS ordersChannel,
-              slack_texts_channel AS textsChannel, slack_menu_channel AS menuChannel
+      `SELECT slack_bot_token AS token, slack_signing_secret AS signingSecret,
+              slack_orders_channel AS ordersChannel, slack_texts_channel AS textsChannel,
+              slack_menu_channel AS menuChannel
        FROM businesses WHERE id = ?`,
     )
     .get(businessId) as
-    | { token: string; ordersChannel: string; textsChannel: string; menuChannel: string }
+    | {
+        token: string;
+        signingSecret: string;
+        ordersChannel: string;
+        textsChannel: string;
+        menuChannel: string;
+      }
     | undefined;
 }
 
@@ -64,15 +77,26 @@ export function slackRouting(businessId: number): SlackRouting {
   const row = routingRow(businessId);
   return {
     hasBotToken: Boolean(row?.token),
+    hasSigningSecret: Boolean(row?.signingSecret),
     ordersChannel: row?.ordersChannel ?? "",
     textsChannel: row?.textsChannel ?? "",
     menuChannel: row?.menuChannel ?? "",
   };
 }
 
+export function slackSigningSecret(businessId: number) {
+  return routingRow(businessId)?.signingSecret ?? "";
+}
+
 export function saveSlackRouting(
   businessId: number,
-  input: { botToken: string; ordersChannel: string; textsChannel: string; menuChannel: string },
+  input: {
+    botToken: string;
+    signingSecret: string;
+    ordersChannel: string;
+    textsChannel: string;
+    menuChannel: string;
+  },
 ) {
   const current = routingRow(businessId);
   if (!current) throw new Error("That business is not on this desk.");
@@ -90,6 +114,8 @@ export function saveSlackRouting(
     throw new Error("The Slack bot token starts with xoxb-.");
   }
   const token = typedToken || current.token;
+  const typedSecret = input.signingSecret.trim();
+  const signingSecret = typedSecret || current.signingSecret;
   if (textsChannel && !ordersChannel) {
     throw new Error("Name the Slack channel for new orders, such as new-orders.");
   }
@@ -99,10 +125,11 @@ export function saveSlackRouting(
   getDb()
     .prepare(
       `UPDATE businesses
-       SET slack_bot_token = ?, slack_orders_channel = ?, slack_texts_channel = ?, slack_menu_channel = ?, updated_at = ?
+       SET slack_bot_token = ?, slack_signing_secret = ?, slack_orders_channel = ?,
+           slack_texts_channel = ?, slack_menu_channel = ?, updated_at = ?
        WHERE id = ?`,
     )
-    .run(token, ordersChannel, textsChannel, menuChannel, new Date().toISOString(), businessId);
+    .run(token, signingSecret, ordersChannel, textsChannel, menuChannel, new Date().toISOString(), businessId);
 }
 
 export function slackDestination(businessId: number, kind: "orders" | "texts" | "menu") {
@@ -151,7 +178,12 @@ export async function ensureBotInChannel(token: string, channel: string) {
   }
 }
 
-export async function postSlackMessage(token: string, channel: string, text: string): Promise<SlackPostResult> {
+export async function postSlackMessage(
+  token: string,
+  channel: string,
+  text: string,
+  threadTs?: string,
+): Promise<SlackPostResult> {
   try {
     const response = await fetch("https://slack.com/api/chat.postMessage", {
       method: "POST",
@@ -159,27 +191,42 @@ export async function postSlackMessage(token: string, channel: string, text: str
         authorization: `Bearer ${token}`,
         "content-type": "application/json; charset=utf-8",
       },
-      body: JSON.stringify({ channel, text, unfurl_links: false, unfurl_media: false }),
+      body: JSON.stringify({
+        channel,
+        text,
+        unfurl_links: false,
+        unfurl_media: false,
+        ...(threadTs ? { thread_ts: threadTs } : {}),
+      }),
       signal: AbortSignal.timeout(8000),
     });
-    const body = (await response.json()) as { ok?: boolean; error?: string };
-    if (body.ok) return { configured: true, ok: true, detail: "" };
-    return { configured: true, ok: false, detail: slackErrorDetail(body.error, channel) };
+    const body = (await response.json()) as { ok?: boolean; error?: string; ts?: string; channel?: string };
+    if (body.ok) {
+      return { configured: true, ok: true, detail: "", ts: body.ts || "", channel: body.channel || channel };
+    }
+    return { configured: true, ok: false, detail: slackErrorDetail(body.error, channel), ts: "", channel: "" };
   } catch (error) {
     return {
       configured: true,
       ok: false,
       detail: error instanceof Error ? error.message : "Slack could not be reached.",
+      ts: "",
+      channel: "",
     };
   }
 }
 
-export async function postBusinessSlack(businessId: number, kind: "orders" | "texts" | "menu", text: string) {
+export async function postBusinessSlack(
+  businessId: number,
+  kind: "orders" | "texts" | "menu",
+  text: string,
+  threadTs?: string,
+) {
   const destination = slackDestination(businessId, kind);
   if (!destination) {
-    return { configured: false, ok: false, detail: "Slack channel is not saved." };
+    return { configured: false, ok: false, detail: "Slack channel is not saved.", ts: "", channel: "" };
   }
-  return postSlackMessage(destination.token, destination.channel, text);
+  return postSlackMessage(destination.token, destination.channel, text, threadTs);
 }
 
 function slackErrorDetail(error: string | undefined, channel: string) {

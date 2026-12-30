@@ -15,7 +15,14 @@ export function twilioInboundUrl(origin: string | undefined) {
   }
 }
 
-function ensureInboundTable() {
+function addInboundColumn(column: string) {
+  const names = new Set(
+    (getDb().prepare("PRAGMA table_info(inbound_texts)").all() as { name: string }[]).map((entry) => entry.name),
+  );
+  if (!names.has(column)) getDb().exec(`ALTER TABLE inbound_texts ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
+}
+
+export function ensureInboundTable() {
   getDb().exec(`
     CREATE TABLE IF NOT EXISTS inbound_texts (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -26,6 +33,8 @@ function ensureInboundTable() {
       created_at TEXT NOT NULL
     );
   `);
+  addInboundColumn("slack_ts");
+  addInboundColumn("slack_channel");
 }
 
 function digits(phone: string) {
@@ -117,7 +126,47 @@ export async function receiveInboundText(input: {
       mediaCount: input.mediaCount,
     }),
   );
+  if (posted.ok && posted.ts) {
+    getDb()
+      .prepare(`UPDATE inbound_texts SET slack_ts = ?, slack_channel = ? WHERE message_sid = ?`)
+      .run(posted.ts, posted.channel, input.messageSid);
+  }
   return { posted: posted.ok, duplicate: false, detail: posted.detail };
+}
+
+export function inboundTextForSlackThread(businessId: number, channel: string, threadTs: string) {
+  ensureInboundTable();
+  if (!channel || !threadTs) return null;
+  return (
+    (getDb()
+      .prepare(
+        `SELECT id, from_phone AS fromPhone, slack_ts AS slackTs, slack_channel AS slackChannel
+         FROM inbound_texts
+         WHERE business_id = ? AND slack_ts = ?
+           AND (slack_channel = ? OR slack_channel = '' OR slack_channel NOT GLOB '[CG]*')`,
+      )
+      .get(businessId, threadTs, channel) as
+      | { id: number; fromPhone: string; slackTs: string; slackChannel: string }
+      | undefined) ?? null
+  );
+}
+
+export function claimSlackTextReply(replyTs: string, inboundId: number) {
+  getDb().exec(`
+    CREATE TABLE IF NOT EXISTS inbound_text_replies (
+      slack_reply_ts TEXT PRIMARY KEY,
+      inbound_id INTEGER NOT NULL,
+      created_at TEXT NOT NULL
+    );
+  `);
+  const inserted = getDb()
+    .prepare(
+      `INSERT INTO inbound_text_replies (slack_reply_ts, inbound_id, created_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(slack_reply_ts) DO NOTHING`,
+    )
+    .run(replyTs, inboundId, new Date().toISOString());
+  return inserted.changes === 1;
 }
 
 export async function pointTwilioAtInbound(businessId: number) {
