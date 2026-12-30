@@ -715,22 +715,25 @@ export function PublicSite({
         </section>
 
         <section id="reviews" className="scroll-mt-24 border-t border-[#a8c09c]/50">
-          <div className="mx-auto max-w-3xl px-6 py-16 text-center">
+          <div className="mx-auto max-w-5xl px-6 py-16 text-center">
             <h2 className="font-serif text-4xl tracking-tight text-[#496252]">Reviews</h2>
             <CoralUnderline />
             <SocialProfiles />
             {reviews.length === 0 ? (
               <p className="mt-6 text-sm text-[#5d7568]">No reviews yet. Tell the kitchen how a meal went.</p>
             ) : (
-              <ul className="mt-6">
+              <ul className="mt-6 flex snap-x snap-mandatory gap-4 overflow-x-auto pb-3 text-left">
                 {reviews.map((review) => (
-                  <li key={review.id} className="mx-auto max-w-xl border-b border-[#a8c09c]/40 py-5 last:border-b-0">
+                  <li
+                    key={review.id}
+                    className="flex w-[min(18rem,80vw)] shrink-0 snap-start flex-col rounded-2xl border border-[#a8c09c]/40 bg-white/70 px-4 py-4"
+                  >
                     <p className="text-sm tracking-wide text-[#fc968a]" aria-label={`${review.rating} out of 5`}>
                       {"★".repeat(review.rating)}
                       {"☆".repeat(5 - review.rating)}
                     </p>
                     <p className="mt-2 text-sm leading-6 text-[#496252]">{review.body}</p>
-                    <p className="mt-2 text-xs text-[#5d7568]">
+                    <p className="mt-auto pt-3 text-xs text-[#5d7568]">
                       {review.author} · {formatWhen(review.createdAt)}
                     </p>
                   </li>
